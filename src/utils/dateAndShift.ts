@@ -104,6 +104,30 @@ export const SSTT_MEMBERS: Array<Omit<TeamMember, 'ownerId'>> = [
   { id: 'sstt_14', name: 'Kevin García', role: 'Piscinero', employeeNumber: '', vacationAllowance: 26, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina · Cobertura fines de semana', sortOrder: 12, active: true },
 ];
 
+export const DEFAULT_SSTT_RULES: import('../types').GroupRuleProfile = {
+  rotationMode: 'auto',
+  balanceTardes: true,
+  balanceMorningNight: true,
+  balanceWeekends: false,
+  respectConstraints: true,
+  avoidNightToMorning: true,
+  consecutiveRestDays: false,
+  markRestWithFreeCode: true,
+  instructions: '',
+};
+
+export const DEFAULT_PISCINA_RULES: import('../types').GroupRuleProfile = {
+  rotationMode: 'weekly_same_shift',
+  balanceTardes: true,
+  balanceMorningNight: false,
+  balanceWeekends: true,
+  respectConstraints: true,
+  avoidNightToMorning: false,
+  consecutiveRestDays: true,
+  markRestWithFreeCode: true,
+  instructions: '',
+};
+
 export const DEFAULT_ROTATION_OPTIONS: RotationOptions = {
   rotationMode: 'auto',
   balanceTardes: true,
@@ -115,7 +139,36 @@ export const DEFAULT_ROTATION_OPTIONS: RotationOptions = {
   markRestWithFreeCode: true,
   cargoCoverageRule: '',
   excludeFromTardesMemberIds: [],
+  ssttRules: { ...DEFAULT_SSTT_RULES },
+  piscinaRules: { ...DEFAULT_PISCINA_RULES },
 };
+
+export function resolveGroupRules(
+  rotOpt: RotationOptions | undefined,
+  group: 'sstt' | 'piscina'
+): import('../types').GroupRuleProfile {
+  const base = rotOpt || DEFAULT_ROTATION_OPTIONS;
+  const defaults = group === 'piscina' ? DEFAULT_PISCINA_RULES : DEFAULT_SSTT_RULES;
+  const specific = group === 'piscina' ? base.piscinaRules : base.ssttRules;
+  if (specific) {
+    return {
+      ...defaults,
+      ...specific,
+      instructions: String(specific.instructions || ''),
+    };
+  }
+  return {
+    rotationMode: base.rotationMode ?? defaults.rotationMode,
+    balanceTardes: base.balanceTardes ?? defaults.balanceTardes,
+    balanceMorningNight: base.balanceMorningNight ?? defaults.balanceMorningNight,
+    balanceWeekends: group === 'piscina' ? (base.balanceWeekends || defaults.balanceWeekends) : Boolean(base.balanceWeekends),
+    respectConstraints: base.respectConstraints ?? defaults.respectConstraints,
+    avoidNightToMorning: group === 'piscina' ? false : (base.avoidNightToMorning ?? defaults.avoidNightToMorning),
+    consecutiveRestDays: base.consecutiveRestDays ?? defaults.consecutiveRestDays,
+    markRestWithFreeCode: base.markRestWithFreeCode ?? defaults.markRestWithFreeCode,
+    instructions: '',
+  };
+}
 
 export const COMMON_ROLE_SUGGESTIONS = [
   'Responsable SSTT',

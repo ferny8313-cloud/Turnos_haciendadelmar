@@ -2,8 +2,11 @@ import React, { useState } from 'react';
 import {
   CellPickerState,
   ClearModalState,
+  GroupRuleProfile,
   MemberModalState,
   MonthPickerState,
+  RotationMode,
+  RotationOptions,
   ScheduleEntry,
   ShiftModalState,
   ShiftType,
@@ -18,6 +21,7 @@ import {
   COMMON_ROLE_SUGGESTIONS,
   computeNightOverlapHours,
   DAYS,
+  DEFAULT_ROTATION_OPTIONS,
   formatWeekLabel,
   FULL_MONTHS,
   getAllowedShiftsForMember,
@@ -25,6 +29,7 @@ import {
   isAbsenceShift,
   isPiscineroMember,
   normalizeTimeInput,
+  resolveGroupRules,
 } from '../utils/dateAndShift';
 
 export const CellPickerModal: React.FC<{
@@ -1231,12 +1236,15 @@ export const MonthPlanModal: React.FC<{
   ws: TeamWorkspace;
   currentMonthCursor: { year: number; month: number };
   initialInstructions: string;
+  initialRotationOptions?: RotationOptions;
+  onSaveRotationOptions?: (patch: Partial<RotationOptions>) => void;
   onInspectMonth: (targetYear: number, targetMonth0: number) => Promise<MonthInspectResult>;
   onExecutePlan: (params: {
     targetYear: number;
     targetMonth0: number;
     mode: 'ai' | 'local' | 'copy_prev';
     instructions: string;
+    rotationOptionsPatch?: Partial<RotationOptions>;
     onlyEmptyDays: boolean;
     addedAbsenceRanges: MonthAbsenceRangeInput[];
     existingByWeek: Record<string, ScheduleEntry[]>;
@@ -1248,20 +1256,33 @@ export const MonthPlanModal: React.FC<{
   ws,
   currentMonthCursor,
   initialInstructions,
+  initialRotationOptions,
+  onSaveRotationOptions,
   onInspectMonth,
   onExecutePlan,
   onClose,
 }) => {
-  const nextDt = new Date(currentMonthCursor.year, currentMonthCursor.month + 1, 1);
-  const nextMonthCursor = { year: nextDt.getFullYear(), month: nextDt.getMonth() };
+  const baseRot = initialRotationOptions || DEFAULT_ROTATION_OPTIONS;
+  const [chosenMonth, setChosenMonth] = useState<{ year: number; month: number }>(() => {
+    const nextDt = new Date(currentMonthCursor.year, currentMonthCursor.month + 1, 1);
+    return { year: nextDt.getFullYear(), month: nextDt.getMonth() };
+  });
 
-  const currentLabel = `${FULL_MONTHS[currentMonthCursor.month]} ${currentMonthCursor.year}`;
-  const nextLabel = `${FULL_MONTHS[nextMonthCursor.month]} ${nextMonthCursor.year}`;
-
-  const [targetChoice, setTargetChoice] = useState<'next' | 'current'>('next');
   const [mode, setMode] = useState<'ai' | 'local' | 'copy_prev'>('ai');
   const [instructions, setInstructions] = useState(initialInstructions || '');
   const [onlyEmptyDays, setOnlyEmptyDays] = useState(false);
+
+  const [activeRuleTab, setActiveRuleTab] = useState<'sstt' | 'piscina'>('sstt');
+  const [ssttRules, setSsttRules] = useState<GroupRuleProfile>(() =>
+    resolveGroupRules(baseRot, 'sstt')
+  );
+  const [piscinaRules, setPiscinaRules] = useState<GroupRuleProfile>(() =>
+    resolveGroupRules(baseRot, 'piscina')
+  );
+  const [excludeTardesIds, setExcludeTardesIds] = useState<string[]>(() =>
+    Array.isArray(baseRot.excludeFromTardesMemberIds) ? [...baseRot.excludeFromTardesMemberIds] : []
+  );
+  const [rulesSavedFlash, setRulesSavedFlash] = useState(false);
 
   const [inspectLoading, setInspectLoading] = useState(false);
   const [detectedSummary, setDetectedSummary] = useState<MonthPlanDetectedAbsence[]>([]);
@@ -1271,6 +1292,9 @@ export const MonthPlanModal: React.FC<{
     .filter(m => m.active)
     .slice()
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+  const ssttMembers = activeMembers.filter(m => !isPiscineroMember(m));
+  const piscinaMembers = activeMembers.filter(m => isPiscineroMember(m));
+
   const absenceOptions = ws.shiftTypes
     .filter(s => s.active && isAbsenceShift(s) && s.id !== 'estado_libre')
     .sort((a, b) => a.sortOrder - b.sortOrder);
@@ -1292,11 +1316,21 @@ export const MonthPlanModal: React.FC<{
   const [report, setReport] = useState<MonthPlanReport | null>(null);
 
   const activeCount = activeMembers.length;
-  const chosen = targetChoice === 'next' ? nextMonthCursor : currentMonthCursor;
-  const chosenLabel = targetChoice === 'next' ? nextLabel : currentLabel;
+  const chosen = chosenMonth;
+  const chosenLabel = `${FULL_MONTHS[chosen.month]} ${chosen.year}`;
   const daysInChosenMonth = new Date(chosen.year, chosen.month + 1, 0).getDate();
   const prevDt = new Date(chosen.year, chosen.month - 1, 1);
   const prevOfChosenLabel = `${FULL_MONTHS[prevDt.getMonth()]} ${prevDt.getFullYear()}`;
+  const currentLabel = `${FULL_MONTHS[currentMonthCursor.month]} ${currentMonthCursor.year}`;
+  const nextDt = new Date(currentMonthCursor.year, currentMonthCursor.month + 1, 1);
+  const nextLabel = `${FULL_MONTHS[nextDt.getMonth()]} ${nextDt.getFullYear()}`;
+
+  const stepChosenMonth = (delta: number) => {
+    setChosenMonth(prev => {
+      const dt = new Date(prev.year, prev.month + delta, 1);
+      return { year: dt.getFullYear(), month: dt.getMonth() };
+    });
+  };
 
   React.useEffect(() => {
     setRangeEndDay(prev => Math.min(prev, daysInChosenMonth));
@@ -1353,6 +1387,20 @@ export const MonthPlanModal: React.FC<{
     ]);
   };
 
+  const buildRotationPatch = (): Partial<RotationOptions> => ({
+    ssttRules: { ...ssttRules },
+    piscinaRules: { ...piscinaRules },
+    excludeFromTardesMemberIds: [...excludeTardesIds],
+  });
+
+  const handleSaveRulesOnly = () => {
+    if (onSaveRotationOptions) {
+      onSaveRotationOptions(buildRotationPatch());
+      setRulesSavedFlash(true);
+      setTimeout(() => setRulesSavedFlash(false), 2200);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (activeCount === 0 || busy) return;
@@ -1360,11 +1408,16 @@ export const MonthPlanModal: React.FC<{
     setErrorMsg(null);
     setProgressMsg('Preparando planificación mensual...');
     try {
+      const rotationOptionsPatch = buildRotationPatch();
+      if (onSaveRotationOptions) {
+        onSaveRotationOptions(rotationOptionsPatch);
+      }
       const res = await onExecutePlan({
         targetYear: chosen.year,
         targetMonth0: chosen.month,
         mode,
         instructions,
+        rotationOptionsPatch,
         onlyEmptyDays,
         addedAbsenceRanges: addedRanges,
         existingByWeek,
@@ -1481,15 +1534,38 @@ export const MonthPlanModal: React.FC<{
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <label className="block font-semibold text-slate-800">1. ¿Qué mes quieres preparar?</label>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block font-semibold text-slate-800">1. ¿Qué mes completo quieres configurar?</label>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => stepChosenMonth(-1)}
+                    className="px-2 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    ◀ Ant.
+                  </button>
+                  <span className="px-2.5 py-1 rounded bg-[#edf3f1] border border-[#006356]/30 text-[11px] font-bold text-[#004d43]">
+                    {chosenLabel}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => stepChosenMonth(1)}
+                    className="px-2 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Sig. ▶
+                  </button>
+                </div>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => setTargetChoice('next')}
-                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                    targetChoice === 'next'
+                  onClick={() => setChosenMonth({ year: nextDt.getFullYear(), month: nextDt.getMonth() })}
+                  className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                    chosen.year === nextDt.getFullYear() && chosen.month === nextDt.getMonth()
                       ? 'border-[#006356] bg-[#edf3f1] text-[#004d43] ring-2 ring-[#006356]/25'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
@@ -1500,9 +1576,9 @@ export const MonthPlanModal: React.FC<{
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => setTargetChoice('current')}
-                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                    targetChoice === 'current'
+                  onClick={() => setChosenMonth({ ...currentMonthCursor })}
+                  className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                    chosen.year === currentMonthCursor.year && chosen.month === currentMonthCursor.month
                       ? 'border-[#006356] bg-[#edf3f1] text-[#004d43] ring-2 ring-[#006356]/25'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
@@ -1671,19 +1747,249 @@ export const MonthPlanModal: React.FC<{
               )}
             </div>
 
+            {mode !== 'copy_prev' && (
+              <div className="rounded-xl border border-[#006356]/30 bg-white overflow-hidden">
+                <div className="px-3.5 py-2.5 bg-[#edf3f1] border-b border-[#d8e1de] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-slate-800">
+                      3. Reglas independientes por colectivo (SSTT y Piscineros)
+                    </div>
+                    <div className="text-[11px] text-[#004d43]">
+                      Configura cómo rota y descansa cada equipo para generar todo {chosenLabel} de una sola vez.
+                    </div>
+                  </div>
+                  {onSaveRotationOptions && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleSaveRulesOnly}
+                      className="px-2.5 py-1 rounded-lg border border-[#006356]/40 bg-white text-[11px] font-semibold text-[#004d43] hover:bg-[#dfebe7] cursor-pointer"
+                    >
+                      {rulesSavedFlash ? '✓ Reglas guardadas' : 'Guardar reglas'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setActiveRuleTab('sstt')}
+                    className={`px-3 py-2 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                      activeRuleTab === 'sstt'
+                        ? 'border-[#006356] bg-white text-[#004d43]'
+                        : 'border-transparent text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Equipo SSTT ({ssttMembers.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setActiveRuleTab('piscina')}
+                    className={`px-3 py-2 text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                      activeRuleTab === 'piscina'
+                        ? 'border-[#0e7490] bg-white text-[#0e7490]'
+                        : 'border-transparent text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Equipo Piscineros ({piscinaMembers.length})
+                  </button>
+                </div>
+
+                {activeRuleTab === 'sstt' ? (
+                  <div className="p-3.5 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Rotación equipo SSTT
+                        </label>
+                        <select
+                          disabled={busy}
+                          value={ssttRules.rotationMode}
+                          onChange={e =>
+                            setSsttRules(prev => ({ ...prev, rotationMode: e.target.value as RotationMode }))
+                          }
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                        >
+                          <option value="auto">Automático (según reglas e instrucciones)</option>
+                          <option value="weekly_same_shift">Rotación semanal (mismo turno toda la semana)</option>
+                          <option value="balance_mixed">Equilibrio mixto por días (reparto diario)</option>
+                          <option value="fixed_shift_rotate_rest">Turnos fijos y rotar solo descansos</option>
+                        </select>
+                      </div>
+                      <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 flex items-center">
+                        <span>
+                          Aplica solo a técnicos y responsables SSTT ({ssttMembers.map(m => m.name.split(' ')[0]).join(', ') || 'sin personal'}).
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                      {[
+                        { key: 'balanceTardes' as const, label: 'Equilibrar tardes' },
+                        { key: 'consecutiveRestDays' as const, label: 'Libranzas seguidas' },
+                        { key: 'markRestWithFreeCode' as const, label: 'Marcar descansos (D/L)' },
+                        { key: 'balanceWeekends' as const, label: 'Equilibrar fines de semana' },
+                        { key: 'avoidNightToMorning' as const, label: 'Evitar Noche → Mañana' },
+                        { key: 'respectConstraints' as const, label: 'Respetar restricciones ficha' },
+                      ].map(opt => (
+                        <label
+                          key={opt.key}
+                          className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 cursor-pointer text-[11px]"
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={busy}
+                            checked={Boolean(ssttRules[opt.key])}
+                            onChange={e =>
+                              setSsttRules(prev => ({ ...prev, [opt.key]: e.target.checked }))
+                            }
+                            className="rounded border-slate-300 text-[#006356]"
+                          />
+                          <span className="font-medium text-slate-800">{opt.label}</span>
+                        </label>
+                      ))}
+                    </div>
+
+                    {ssttMembers.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-semibold text-slate-700">
+                          Exentos de tardes en SSTT (solo mañanas/guardias):
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {ssttMembers.map(m => {
+                            const ex = excludeTardesIds.includes(m.id);
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  setExcludeTardesIds(prev =>
+                                    prev.includes(m.id) ? prev.filter(x => x !== m.id) : [...prev, m.id]
+                                  )
+                                }
+                                className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                                  ex
+                                    ? 'bg-amber-100 border-amber-400 text-amber-950'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:border-[#006356]/40'
+                                }`}
+                              >
+                                {ex ? 'Sin tardes: ' : ''}
+                                {m.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        Reglas específicas para SSTT (opcional)
+                      </label>
+                      <textarea
+                        rows={2}
+                        maxLength={600}
+                        disabled={busy}
+                        value={ssttRules.instructions}
+                        onChange={e =>
+                          setSsttRules(prev => ({ ...prev, instructions: e.target.value }))
+                        }
+                        placeholder="Ej.: Guardia (G) rotativa por semanas, libranzas rotativas L-M / M-X / J-V, Fernando solo mañanas..."
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-1.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#006356]"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3.5 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Rotación equipo Piscineros
+                        </label>
+                        <select
+                          disabled={busy}
+                          value={piscinaRules.rotationMode}
+                          onChange={e =>
+                            setPiscinaRules(prev => ({ ...prev, rotationMode: e.target.value as RotationMode }))
+                          }
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                        >
+                          <option value="weekly_same_shift">Rotación semanal entre turnos Piscina (M / MT / T / M6)</option>
+                          <option value="auto">Automático (según instrucciones de Piscina)</option>
+                          <option value="balance_mixed">Equilibrio mixto por días</option>
+                          <option value="fixed_shift_rotate_rest">Turnos fijos de Piscina y rotar descansos</option>
+                        </select>
+                      </div>
+                      <div className="text-[11px] text-cyan-900 bg-cyan-50/70 border border-cyan-200 rounded-lg px-2.5 py-1.5 flex items-center">
+                        <span>
+                          Rotación independiente para Piscineros ({piscinaMembers.map(m => m.name.split(' ')[0]).join(', ') || 'sin piscineros'}).
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                      {[
+                        { key: 'balanceTardes' as const, label: 'Equilibrar tardes / MT' },
+                        { key: 'consecutiveRestDays' as const, label: 'Libranzas seguidas' },
+                        { key: 'markRestWithFreeCode' as const, label: 'Marcar descansos (D/L)' },
+                        { key: 'balanceWeekends' as const, label: 'Equilibrar fines de semana' },
+                        { key: 'respectConstraints' as const, label: 'Respetar restricciones ficha' },
+                      ].map(opt => (
+                        <label
+                          key={opt.key}
+                          className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 cursor-pointer text-[11px]"
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={busy}
+                            checked={Boolean(piscinaRules[opt.key])}
+                            onChange={e =>
+                              setPiscinaRules(prev => ({ ...prev, [opt.key]: e.target.checked }))
+                            }
+                            className="rounded border-slate-300 text-[#0e7490]"
+                          />
+                          <span className="font-medium text-slate-800">{opt.label}</span>
+                        </label>
+                      ))}
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-slate-700">
+                        Reglas específicas para Piscineros (opcional)
+                      </label>
+                      <textarea
+                        rows={2}
+                        maxLength={600}
+                        disabled={busy}
+                        value={piscinaRules.instructions}
+                        onChange={e =>
+                          setPiscinaRules(prev => ({ ...prev, instructions: e.target.value }))
+                        }
+                        placeholder="Ej.: Rotar M, MT, T y M6 por semanas. Fines de semana cubiertos rotando entre Lasheras, Alejandro, Frederic y Kevin..."
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-1.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0e7490]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="space-y-1.5">
-              <label className="block font-semibold text-slate-800">3. ¿Cómo quieres crear los turnos de {chosenLabel}?</label>
+              <label className="block font-semibold text-slate-800">4. ¿Cómo quieres crear los turnos de {chosenLabel}?</label>
               <div className="space-y-2">
                 {[
                   {
-                    id: 'ai' as const,
-                    title: 'Generar todo el mes con IA (reglas + contexto)',
-                    desc: `Calcula rotaciones, guardias, tardes equilibradas y descansos semana a semana continuando desde ${prevOfChosenLabel}, informando de vacaciones o falta de cobertura.`,
+                    id: 'local' as const,
+                    title: 'Generar mes completo con reglas separadas (instantáneo)',
+                    desc: 'Aplica al instante las reglas de Equipo SSTT y Equipo Piscineros sobre todo el mes, respetando libranzas, rotación y vacaciones.',
                   },
                   {
-                    id: 'local' as const,
-                    title: 'Generar todo el mes con reglas locales automáticas',
-                    desc: 'Genera al instante todo el mes aplicando tus reglas fijas, descansos seguidos, límites y vacaciones/ausencias bloqueadas.',
+                    id: 'ai' as const,
+                    title: 'Generar mes completo con IA (reglas + contexto)',
+                    desc: `Calcula rotaciones, guardias, tardes equilibradas y descansos semana a semana continuando desde ${prevOfChosenLabel}, informando de vacaciones o cobertura.`,
                   },
                   {
                     id: 'copy_prev' as const,
@@ -1712,7 +2018,7 @@ export const MonthPlanModal: React.FC<{
             {mode !== 'copy_prev' && (
               <div className="space-y-1.5">
                 <label className="block font-semibold text-slate-800">
-                  Instrucciones adicionales para {chosenLabel} (opcional)
+                  Notas generales para {chosenLabel} (opcional)
                 </label>
                 <textarea
                   rows={2}
@@ -1720,7 +2026,7 @@ export const MonthPlanModal: React.FC<{
                   disabled={busy}
                   value={instructions}
                   onChange={e => setInstructions(e.target.value)}
-                  placeholder="Ej.: Mantener rotación semanal de tardes, libranzas seguidas. Norberto e Iván siguen de SDF..."
+                  placeholder="Ej.: Norberto e Iván siguen de SDF todo el mes..."
                   className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#006356]"
                 />
               </div>

@@ -18,6 +18,7 @@ interface ScheduleToolbarProps {
   onResetCurrentMonth: () => void;
   onOpenStats: () => void;
   onExportPdf: () => void;
+  onOpenPlanMonth?: () => void;
   onSelectTeam: (teamId: string) => void;
   onOpenRenameTeam: (team: Team) => void;
   onOpenNewTeam: () => void;
@@ -40,6 +41,7 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
   onResetCurrentMonth,
   onOpenStats,
   onExportPdf,
+  onOpenPlanMonth,
   onSelectTeam,
   onOpenRenameTeam,
   onOpenNewTeam,
@@ -162,6 +164,15 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
             >
               Conteo por persona
             </button>
+            {scope === 'mes' && onOpenPlanMonth && (
+              <button
+                type="button"
+                onClick={onOpenPlanMonth}
+                className="px-3.5 py-2 text-xs font-semibold border border-[#006356]/35 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#dfebe7] whitespace-nowrap cursor-pointer transition-colors"
+              >
+                Planificar mes y reglas
+              </button>
+            )}
             <button
               type="button"
               onClick={onExportPdf}

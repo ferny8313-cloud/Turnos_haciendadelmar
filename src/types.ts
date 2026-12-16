@@ -143,6 +143,18 @@ export interface TeamWorkspace {
   vacationPlans?: AnnualVacationPlan[];
 }
 
+export interface GroupRuleProfile {
+  rotationMode: RotationMode;
+  balanceTardes: boolean;
+  balanceMorningNight: boolean;
+  balanceWeekends: boolean;
+  respectConstraints: boolean;
+  avoidNightToMorning: boolean;
+  consecutiveRestDays: boolean;
+  markRestWithFreeCode: boolean;
+  instructions: string;
+}
+
 export interface RotationOptions {
   rotationMode: RotationMode;
   balanceTardes: boolean;
@@ -154,6 +166,8 @@ export interface RotationOptions {
   markRestWithFreeCode: boolean;
   cargoCoverageRule: string;
   excludeFromTardesMemberIds: string[];
+  ssttRules?: GroupRuleProfile;
+  piscinaRules?: GroupRuleProfile;
 }
 
 export interface AiQuestion {

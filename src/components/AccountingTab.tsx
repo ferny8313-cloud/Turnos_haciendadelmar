@@ -23,17 +23,23 @@ import { exportAccountingPdf } from '../utils/pdfExport';
 import { ZoomableGridWrapper } from './ZoomableGridWrapper';
 
 const SHORT_MONTH_LABELS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+const OVERTIME_COMPENSATION_FACTOR = 1.75;
+
+function round2(val: number): number {
+  return Math.round((val || 0) * 100) / 100;
+}
 
 const CONCEPT_ROWS: Array<{
   key: AccountingConceptKey;
   label: string;
   isNightRow?: boolean;
+  isVacRow?: boolean;
   hasAllowance?: 'fuerzasMayorAllowance' | 'vacacionesAllowance';
 }> = [
-  { key: 'hExtras', label: 'H.Extras' },
+  { key: 'hExtras', label: 'H.Extras (×1,75)' },
   { key: 'disfrutados', label: 'Disfrutados' },
   { key: 'fuerzasMayor', label: 'H.Fuerzas Mayor', hasAllowance: 'fuerzasMayorAllowance' },
-  { key: 'vacaciones', label: 'Vacaciones', hasAllowance: 'vacacionesAllowance' },
+  { key: 'vacaciones', label: 'Vacaciones (turnos)', isVacRow: true, hasAllowance: 'vacacionesAllowance' },
   { key: 'bajasHoras', label: 'Bajas - Horas' },
   { key: 'formacion', label: 'Formación' },
   { key: 'ccooHoras', label: 'CC.OO. Horas' },
@@ -97,6 +103,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   // Sync monthly night hours, vacation days, and sick-leave hours from schedule entries for the selected year
   const syncedStatsByMemberMonth = useMemo(() => {
     const map = new Map<string, { nightHours: number; vacDays: number; sickHours: number }>();
+    const seenMemberDate = new Set<string>();
     const baseShifts = ws.shiftTypes;
 
     yearEntries.forEach(e => {
@@ -108,6 +115,13 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       const baseDt = parseIsoDate(wsIso);
       const dayDt = new Date(baseDt.getFullYear(), baseDt.getMonth(), baseDt.getDate() + Number(e.dayIndex || 0));
       if (dayDt.getFullYear() !== year) return;
+
+      const dateIso = `${dayDt.getFullYear()}-${String(dayDt.getMonth() + 1).padStart(2, '0')}-${String(
+        dayDt.getDate()
+      ).padStart(2, '0')}`;
+      const uniqDayKey = `${e.memberId}::${dateIso}`;
+      if (seenMemberDate.has(uniqDayKey)) return;
+      seenMemberDate.add(uniqDayKey);
 
       const mKey = MONTH_KEYS[dayDt.getMonth()];
       const effShifts = applyOverrides(baseShifts, sched?.shiftOverrides);
@@ -150,7 +164,10 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     }
     const synced = syncedStatsByMemberMonth.get(`${memberId}__${mKey}`);
     if (concept === 'nocturnidadManual' && synced && synced.nightHours > 0) {
-      return { value: Math.round(synced.nightHours * 100) / 100, isSynced: true };
+      return { value: round2(synced.nightHours), isSynced: true };
+    }
+    if (concept === 'vacaciones' && synced && synced.vacDays > 0) {
+      return { value: synced.vacDays, isSynced: true };
     }
     return { value: 0, isSynced: false };
   };
@@ -217,11 +234,13 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         totalNoct += getEffectiveCellNumber(ledger, m.id, mk, 'nocturnidadManual').value;
       });
     });
+    const totalExtrasCompensadas = round2(totalExtras * OVERTIME_COMPENSATION_FACTOR);
     return {
-      totalExtras: Math.round(totalExtras * 100) / 100,
-      totalDisfrutados: Math.round(totalDisfrutados * 100) / 100,
-      saldoNeto: Math.round((totalExtras - totalDisfrutados) * 100) / 100,
-      totalNoct: Math.round(totalNoct * 100) / 100,
+      totalExtras: round2(totalExtras),
+      totalExtrasCompensadas,
+      totalDisfrutados: round2(totalDisfrutados),
+      saldoNeto: round2(totalExtrasCompensadas - totalDisfrutados),
+      totalNoct: round2(totalNoct),
     };
   }, [members, ws.ledgers, syncedStatsByMemberMonth, year]);
 
@@ -232,8 +251,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         MONTH_KEYS.reduce((acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, concept).value, 0);
 
       const hExtSum = sumByKey('hExtras');
+      const hExtComp = round2(hExtSum * OVERTIME_COMPENSATION_FACTOR);
       const disfSum = sumByKey('disfrutados');
-      const net = hExtSum - disfSum;
+      const net = round2(hExtComp - disfSum);
 
       return {
         memberName: member.name,
@@ -242,7 +262,11 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         rows: CONCEPT_ROWS.map(c => {
           const sum = sumByKey(c.key);
           let extra = '';
-          if (c.hasAllowance === 'fuerzasMayorAllowance') {
+          if (c.key === 'hExtras') {
+            extra = `×1,75 = ${formatNum(hExtComp)} h`;
+          } else if (c.key === 'disfrutados') {
+            extra = `Quedan ${formatNum(net)} h`;
+          } else if (c.hasAllowance === 'fuerzasMayorAllowance') {
             extra = `${formatNum(Math.max(0, (ledger.fuerzasMayorAllowance ?? 32) - sum))} / ${formatNum(ledger.fuerzasMayorAllowance ?? 32)}`;
           } else if (c.hasAllowance === 'vacacionesAllowance') {
             const bolsa = ledger.vacacionesAllowance ?? member.vacationAllowance ?? 50;
@@ -266,7 +290,12 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     const lines: string[] = [];
     visibleMembers.forEach(member => {
       const ledger = getLedgerForMember(member);
-      lines.push(`"${member.name}";"Año ${year}";${SHORT_MONTH_LABELS.join(';')};SUMA;A.P.`);
+      const hExt = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'hExtras').value, 0);
+      const hExtComp = round2(hExt * OVERTIME_COMPENSATION_FACTOR);
+      const disf = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value, 0);
+      const net = round2(hExtComp - disf);
+
+      lines.push(`"${member.name}";"Año ${year}";${SHORT_MONTH_LABELS.join(';')};SUMA;SUMA / BOLSA;A.P.`);
       CONCEPT_ROWS.forEach((c, rIdx) => {
         const vals = MONTH_KEYS.map(mk => {
           const { value } = getEffectiveCellNumber(ledger, member.id, mk, c.key);
@@ -276,11 +305,21 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, c.key).value,
           0
         );
-        lines.push([`"${c.label}"`, '', ...vals, formatNum(sum), rIdx === 0 ? ledger.apDate || '' : ''].join(';'));
+        let extra = '';
+        if (c.key === 'hExtras') {
+          extra = `x1,75 = ${formatNum(hExtComp)} h`;
+        } else if (c.key === 'disfrutados') {
+          extra = `Quedan ${formatNum(net)} h`;
+        } else if (c.hasAllowance === 'fuerzasMayorAllowance') {
+          const fmBolsa = ledger.fuerzasMayorAllowance ?? 32;
+          extra = `${formatNum(Math.max(0, fmBolsa - sum))} / ${formatNum(fmBolsa)}`;
+        } else if (c.hasAllowance === 'vacacionesAllowance') {
+          const vacBolsa = ledger.vacacionesAllowance ?? member.vacationAllowance ?? 50;
+          extra = `${formatNum(Math.max(0, vacBolsa - sum))} / ${formatNum(vacBolsa)}`;
+        }
+        lines.push([`"${c.label}"`, '', ...vals, formatNum(sum), `"${extra}"`, rIdx === 0 ? ledger.apDate || '' : ''].join(';'));
       });
-      const hExt = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'hExtras').value, 0);
-      const disf = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value, 0);
-      lines.push(`"TOTAL SALDO";;;;;;;;;;;;;"${formatNum(hExt - disf)} h";`);
+      lines.push(`"TOTAL SALDO (H.Extras x1,75 - Disfrutados)";;;;;;;;;;;;;"${formatNum(net)} h";"(1h = 1,75h)";`);
       lines.push('');
     });
     const blob = new Blob([`\ufeff${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
@@ -303,7 +342,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             {team.name} · Registro anual de horas {year}
           </h2>
           <p className="text-xs text-slate-500">
-            Edita horas extras, compensaciones (disfrutados), fuerzas mayor, vacaciones y bajas. Nocturnidad se sincroniza desde los cuadrantes.
+            Vacaciones (V) y Nocturnidad se sincronizan desde los turnos del cuadrante. Cada hora extra equivale a 1,75 h compensadas y los disfrutados se descuentan automáticamente.
           </p>
         </div>
 
@@ -361,9 +400,12 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Total H.Extras ({year})</div>
+          <div className="text-[11px] font-medium text-slate-500">H.Extras ({year}) · Factor 1 = 1,75</div>
           <div className="text-xl font-bold font-mono-tabular text-slate-900 mt-0.5">
             {formatNum(summaryKpis.totalExtras)} h
+          </div>
+          <div className="text-[11px] font-semibold text-[#006356] mt-0.5">
+            Compensación (×1,75): {formatNum(summaryKpis.totalExtrasCompensadas)} h
           </div>
         </div>
         <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
@@ -371,9 +413,12 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           <div className="text-xl font-bold font-mono-tabular text-slate-900 mt-0.5">
             {formatNum(summaryKpis.totalDisfrutados)} h
           </div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            Descontadas de la bolsa 1,75×
+          </div>
         </div>
         <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Saldo neto departamento</div>
+          <div className="text-[11px] font-medium text-slate-500">Saldo pendiente por disfrutar</div>
           <div
             className={`text-xl font-bold font-mono-tabular mt-0.5 ${
               summaryKpis.saldoNeto >= 0 ? 'text-[#006356]' : 'text-rose-700'
@@ -381,11 +426,17 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           >
             {formatNum(summaryKpis.saldoNeto)} h
           </div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            (H.Extras × 1,75) − Disfrutados
+          </div>
         </div>
         <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
           <div className="text-[11px] font-medium text-slate-500">Nocturnidad anual</div>
           <div className="text-xl font-bold font-mono-tabular text-[#004d43] mt-0.5">
             {loadingYearEntries ? 'Calculando...' : `${formatNum(summaryKpis.totalNoct)} h`}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            Sincronizada desde cuadrantes
           </div>
         </div>
       </div>
@@ -410,11 +461,12 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
               (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'hExtras').value,
               0
             );
+            const hExtrasCompensadas = round2(hExtrasSum * OVERTIME_COMPENSATION_FACTOR);
             const disfrutadosSum = MONTH_KEYS.reduce(
               (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value,
               0
             );
-            const netSaldo = hExtrasSum - disfrutadosSum;
+            const netSaldo = round2(hExtrasCompensadas - disfrutadosSum);
 
             return (
               <ZoomableGridWrapper key={member.id} minWidth={1020}>
@@ -525,10 +577,14 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                 title={
                                   concept.isNightRow && isSynced
                                     ? 'Calculado desde el cuadrante (clic para ajustar manualmente)'
-                                    : 'Clic para editar horas'
+                                    : concept.isVacRow && isSynced
+                                    ? 'Días de vacaciones (V) tomados según los turnos del cuadrante (clic para ajustar o borrar para volver a automático)'
+                                    : 'Clic para editar'
                                 }
                                 className={`px-1 py-1 text-center font-mono-tabular border-r border-slate-200 cursor-pointer hover:bg-[#edf3f1] ${
-                                  concept.isNightRow && isSynced ? 'bg-[#edf3f1]/70 text-[#004d43]' : ''
+                                  (concept.isNightRow || concept.isVacRow) && isSynced
+                                    ? 'bg-[#edf3f1]/70 text-[#004d43]'
+                                    : ''
                                 }`}
                               >
                                 {isEditing ? (
@@ -565,7 +621,20 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                             {formatNum(rowSum)}
                           </td>
                           <td className="px-2 py-1 text-center font-mono-tabular border-r border-slate-200 bg-slate-50/60">
-                            {concept.hasAllowance === 'fuerzasMayorAllowance' ? (
+                            {concept.key === 'hExtras' ? (
+                              <span className="font-bold text-[#006356]" title="1 hora extra = 1,75 h compensadas">
+                                = {formatNum(hExtrasCompensadas)} h
+                              </span>
+                            ) : concept.key === 'disfrutados' ? (
+                              <span
+                                className={`font-semibold ${
+                                  netSaldo >= 0 ? 'text-[#004d43]' : 'text-rose-700'
+                                }`}
+                                title="Saldo restante tras descontar disfrutados de H.Extras × 1,75"
+                              >
+                                Quedan {formatNum(netSaldo)} h
+                              </span>
+                            ) : concept.hasAllowance === 'fuerzasMayorAllowance' ? (
                               <div className="flex items-center justify-center gap-1">
                                 <span className="font-semibold text-slate-800">
                                   {formatNum(Math.max(0, fmAllowance - rowSum))}/
@@ -650,13 +719,17 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                   <tfoot>
                     <tr className="border-t-2 border-slate-300 font-bold text-slate-900">
                       <td colSpan={14} className="px-3 py-2 text-right border-r border-slate-300 bg-white">
-                        TOTAL
+                        TOTAL SALDO COMPENSADO
                       </td>
-                      <td className="px-2 py-2 text-center font-mono-tabular border-r border-[#65847e] bg-[#7c9c96] text-white">
+                      <td
+                        className={`px-2 py-2 text-center font-mono-tabular border-r border-[#65847e] text-white ${
+                          netSaldo >= 0 ? 'bg-[#7c9c96]' : 'bg-rose-700'
+                        }`}
+                      >
                         {formatNum(netSaldo)} h
                       </td>
-                      <td colSpan={2} className="px-2 py-2 text-center text-[11px] font-normal text-slate-600 bg-[#edf3f1]">
-                        H.Extras − Disfrutados
+                      <td colSpan={2} className="px-2 py-2 text-center text-[11px] font-normal text-slate-700 bg-[#edf3f1]">
+                        (H.Extras × 1,75) − Disfrutados ({formatNum(hExtrasCompensadas)} − {formatNum(disfrutadosSum)})
                       </td>
                     </tr>
                   </tfoot>

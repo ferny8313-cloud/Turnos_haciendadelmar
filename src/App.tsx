@@ -72,6 +72,7 @@ import {
   ClearModalState,
   MemberModalState,
   MonthPickerState,
+  RotationOptions,
   ScheduleEntry,
   ScheduleScope,
   ShiftModalState,
@@ -211,14 +212,50 @@ class AppErrorBoundary extends Component<
   }
 }
 
-function createInitialAiState(weekStart: string, instructions = ''): AiTeamState {
+const ROTATION_STORAGE_PREFIX = 'turnospro_rotation_v2_';
+
+function loadSavedRotationOptions(teamId: string): RotationOptions {
+  const base: RotationOptions = {
+    ...DEFAULT_ROTATION_OPTIONS,
+    excludeFromTardesMemberIds: [...DEFAULT_ROTATION_OPTIONS.excludeFromTardesMemberIds],
+    ssttRules: DEFAULT_ROTATION_OPTIONS.ssttRules ? { ...DEFAULT_ROTATION_OPTIONS.ssttRules } : undefined,
+    piscinaRules: DEFAULT_ROTATION_OPTIONS.piscinaRules ? { ...DEFAULT_ROTATION_OPTIONS.piscinaRules } : undefined,
+  };
+  try {
+    const raw = localStorage.getItem(`${ROTATION_STORAGE_PREFIX}${teamId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<RotationOptions>;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          ...base,
+          ...parsed,
+          excludeFromTardesMemberIds: Array.isArray(parsed.excludeFromTardesMemberIds)
+            ? parsed.excludeFromTardesMemberIds
+            : base.excludeFromTardesMemberIds,
+          ssttRules: parsed.ssttRules ? { ...base.ssttRules!, ...parsed.ssttRules } : base.ssttRules,
+          piscinaRules: parsed.piscinaRules ? { ...base.piscinaRules!, ...parsed.piscinaRules } : base.piscinaRules,
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return base;
+}
+
+function saveRotationOptionsToStorage(teamId: string, opts: RotationOptions) {
+  try {
+    localStorage.setItem(`${ROTATION_STORAGE_PREFIX}${teamId}`, JSON.stringify(opts));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function createInitialAiState(weekStart: string, instructions = '', teamId = DEFAULT_TEAM_ID): AiTeamState {
   return {
     expanded: true,
     showRotationAdvanced: false,
-    rotationOptions: {
-      ...DEFAULT_ROTATION_OPTIONS,
-      excludeFromTardesMemberIds: [...DEFAULT_ROTATION_OPTIONS.excludeFromTardesMemberIds],
-    },
+    rotationOptions: loadSavedRotationOptions(teamId),
     instructions,
     syncedWeekStart: weekStart,
     questions: [],
@@ -325,7 +362,7 @@ function TurnosProApp() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<AppTab>('cuadrante');
-  const [scope, setScope] = useState<ScheduleScope>('semana');
+  const [scope, setScope] = useState<ScheduleScope>('mes');
   const [weekStart, setWeekStart] = useState<string>(() => getMondayIso());
   const [monthCursor, setMonthCursor] = useState<{ year: number; month: number }>(() => {
     const now = new Date();
@@ -388,7 +425,7 @@ function TurnosProApp() {
     (teamId: string): AiTeamState => {
       if (aiByTeam[teamId]) return aiByTeam[teamId];
       const sched = (workspaces[teamId]?.schedules || []).find(s => s.id === weekId);
-      return createInitialAiState(weekStart, sched?.instructions || '');
+      return createInitialAiState(weekStart, sched?.instructions || '', teamId);
     },
     [aiByTeam, workspaces, weekId, weekStart]
   );
@@ -396,10 +433,14 @@ function TurnosProApp() {
   const updateAiState = useCallback(
     (teamId: string, patch: Partial<AiTeamState>) => {
       setAiByTeam(prev => {
-        const current = prev[teamId] || createInitialAiState(weekStart);
+        const current = prev[teamId] || createInitialAiState(weekStart, '', teamId);
+        const updated = { ...current, ...patch };
+        if (patch.rotationOptions) {
+          saveRotationOptionsToStorage(teamId, updated.rotationOptions);
+        }
         return {
           ...prev,
-          [teamId]: { ...current, ...patch },
+          [teamId]: updated,
         };
       });
     },
@@ -921,7 +962,7 @@ function TurnosProApp() {
         if (!cur || cur.syncedWeekStart !== weekStart) {
           changed = true;
           next[t.id] = {
-            ...(cur || createInitialAiState(weekStart)),
+            ...(cur || createInitialAiState(weekStart, '', t.id)),
             syncedWeekStart: weekStart,
             instructions: sched?.instructions || (cur?.instructions || ''),
             warnings: [],
@@ -2604,6 +2645,7 @@ function TurnosProApp() {
       targetMonth0: number;
       mode: 'ai' | 'local' | 'copy_prev';
       instructions: string;
+      rotationOptionsPatch?: Partial<RotationOptions>;
       onlyEmptyDays: boolean;
       addedAbsenceRanges: MonthAbsenceRangeInput[];
       existingByWeek: Record<string, ScheduleEntry[]>;
@@ -2623,6 +2665,7 @@ function TurnosProApp() {
       targetMonth0,
       mode,
       instructions,
+      rotationOptionsPatch,
       onlyEmptyDays,
       addedAbsenceRanges,
       existingByWeek,
@@ -2637,6 +2680,12 @@ function TurnosProApp() {
     const workShifts = ws.shiftTypes.filter(s => s.active && !isAbsenceShift(s));
     const memberById = new Map(sortedMembers.map(m => [m.id, m]));
     const ai = getAiState(teamId);
+    const effectiveRotationOptions: RotationOptions = rotationOptionsPatch
+      ? { ...ai.rotationOptions, ...rotationOptionsPatch }
+      : ai.rotationOptions;
+    if (rotationOptionsPatch) {
+      updateAiState(teamId, { rotationOptions: effectiveRotationOptions });
+    }
 
     const inMonthDaysByWeekId = new Map<string, Set<number>>();
     const dayNumberToCell = new Map<number, { weekId: string; dayIndex: number }>();
@@ -2913,7 +2962,7 @@ function TurnosProApp() {
           shiftTypes: ws.shiftTypes,
           teamMembers: sortedMembers,
           instructions: effectiveInstructions,
-          rotationOptions: ai.rotationOptions,
+          rotationOptions: effectiveRotationOptions,
           answeredCriteria,
           chatHistory: ai.chatHistory,
           previousWeeks: rollingPrevWeeks.slice(-3),
@@ -3255,6 +3304,7 @@ function TurnosProApp() {
               monthRows,
             })
           }
+          onOpenPlanMonth={activeTeam ? () => setMonthPlanModalTeamId(activeTeam.id) : undefined}
           onSelectTeam={teamId => setActiveTeamId(teamId)}
           onOpenRenameTeam={team =>
             setTeamModal({ mode: 'rename', teamId: team.id, initialName: team.name })
@@ -3544,6 +3594,15 @@ function TurnosProApp() {
           ws={workspaces[monthPlanModalTeamId]}
           currentMonthCursor={monthCursor}
           initialInstructions={getAiState(monthPlanModalTeamId).instructions || ''}
+          initialRotationOptions={getAiState(monthPlanModalTeamId).rotationOptions}
+          onSaveRotationOptions={rotPatch =>
+            updateAiState(monthPlanModalTeamId, {
+              rotationOptions: {
+                ...getAiState(monthPlanModalTeamId).rotationOptions,
+                ...rotPatch,
+              },
+            })
+          }
           onInspectMonth={handleInspectModalMonth}
           onExecutePlan={params => executePlanMonth(monthPlanModalTeamId, params)}
           onClose={() => setMonthPlanModalTeamId(null)}

@@ -218,9 +218,9 @@ async function startServer() {
           '2. Cada persona puede tener como máximo 1 asignación por día (dayIndex 0..6).\n' +
           '3. Respeta maxWeeklyShifts (turnos de trabajo, sin contar estados de ausencia como L, D, V, VAC, IT, ENF, AP, P, F).\n' +
           '4. Respeta unavailableDays (lun=0, mar=1, mie=2, jue=3, vie=4, sab=5, dom=6), allowedShiftIds, excludeFromTardesMemberIds, y evita Noche -> Mañana el día siguiente si avoidNightToMorning es true (incluyendo domingo previo en previousWeeks -> lunes).\n' +
-          '5. Si rotationOptions.markRestWithFreeCode es true y existe un turno de descanso (estado_libre, código L o D), asigna ese turno en los días libres de cada trabajador.\n' +
-          '6. Si previousWeeks tiene historial, rota los turnos y/o libranzas de forma justa y equilibrando tardes acumuladas (balanceTardes).\n' +
-          '7. Los miembros con rotationGroup "PISCINA" (piscineros) llevan una rotación INDEPENDIENTE al resto de SSTT: asígnales únicamente sus turnos de Piscina (isPiscinaShift=true / allowedShiftIds) y no los mezcles con turnos exclusivos de SSTT (Tarde 16-00h, G, M81-82, T81-82, Noche), ni asignes turnos de Piscina a técnicos SSTT.\n' +
+          '5. Si markRestWithFreeCode es true (en rotationOptions.ssttRules para SSTT o rotationOptions.piscinaRules para PISCINA) y existe un turno de descanso (estado_libre, código L o D), asigna ese turno en los días libres de cada trabajador.\n' +
+          '6. Si previousWeeks tiene historial, rota los turnos y/o libranzas de forma justa y equilibrando tardes acumuladas (balanceTardes) y fines de semana (balanceWeekends) según el perfil de cada grupo.\n' +
+          '7. REGLAS INDEPENDIENTES POR COLECTIVO: Los miembros con rotationGroup "SSTT" deben seguir exclusivamente las opciones e instrucciones de rotationOptions.ssttRules (y turnos de SSTT, nunca turnos de Piscina). Los miembros con rotationGroup "PISCINA" llevan una rotación TOTALMENTE INDEPENDIENTE siguiendo exclusivamente rotationOptions.piscinaRules y sus turnos de Piscina (isPiscinaShift=true / allowedShiftIds).\n' +
           '8. Respeta OBLIGATORIAMENTE lockedAbsences: si una persona tiene una ausencia fijada (Vacaciones V, Baja IT, Permiso P/AP, SFD, ERT, etc.) en un dayIndex, DEBES asignarle exactamente ese shiftTypeId en ese dayIndex, ajustar los días restantes de esa persona y reorganizar al resto del equipo.\n' +
           '9. Indica en warnings cualquier turno/día que no alcance su minStaff y señala si se debe a vacaciones/bajas en ese tramo.',
         input:
