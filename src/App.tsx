@@ -1,0 +1,3634 @@
+import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  setDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  AiWeeksModal,
+  CellPickerModal,
+  ClearScheduleModal,
+  MemberModal,
+  MonthAbsenceRangeInput,
+  MonthInspectResult,
+  MonthPickerModal,
+  MonthPlanDetectedAbsence,
+  MonthPlanModal,
+  MonthPlanReport,
+  ShiftModal,
+  TeamModal,
+} from './components/ActionModals';
+import { HistoryTab } from './components/HistoryTab';
+import { AccountingTab } from './components/AccountingTab';
+import { MonthlyGrid } from './components/MonthlyGrid';
+import { NightControlTab } from './components/NightControlTab';
+import { ScheduleToolbar } from './components/ScheduleToolbar';
+import { ShiftsTab } from './components/ShiftsTab';
+import { StatsModal } from './components/StatsModal';
+import { TeamTab } from './components/TeamTab';
+import { TopNav } from './components/TopNav';
+import { VacationsTab } from './components/VacationsTab';
+import { WeeklyGrid } from './components/WeeklyGrid';
+import {
+  activeFirebaseConfig,
+  auth,
+  db,
+  entriesCol,
+  entriesColPath,
+  entryDoc,
+  formatAuthErr,
+  googleProvider,
+  handleFirestoreError,
+  LOCAL_DEMO_STORAGE_KEY,
+  OperationType,
+  teamSubCol,
+  teamSubColPath,
+  teamSubDoc,
+  testConnection,
+} from './services/firebaseClient';
+import {
+  AiQuestion,
+  AiTeamState,
+  AnnualHourLedger,
+  AnnualMonthHours,
+  AnnualVacationPlan,
+  AppTab,
+  AppUser,
+  CellPickerState,
+  ClearModalState,
+  MemberModalState,
+  MonthPickerState,
+  ScheduleEntry,
+  ScheduleScope,
+  ShiftModalState,
+  ShiftOverride,
+  ShiftType,
+  StatsModalState,
+  StatsPeriod,
+  Team,
+  TeamMember,
+  TeamModalState,
+  TeamWorkspace,
+  ViewMode,
+  WeeklySchedule,
+} from './types';
+import {
+  addDays,
+  buildNightFields,
+  computeNightOverlapHours,
+  DAYS,
+  DEFAULT_ABSENCE_SHIFTS,
+  DEFAULT_ROTATION_OPTIONS,
+  DEFAULT_SHIFTS,
+  DEFAULT_TEAM_ID,
+  formatWeekLabel,
+  FULL_MONTHS,
+  getMondayIso,
+  getWeeksInMonth,
+  isAbsenceShift,
+  isTardeShiftMissingNight,
+  ledgerIdFromYearMember,
+  MONTH_KEYS,
+  parseIsoDate,
+  parseOverrides,
+  sanitizeId,
+  shiftHourString,
+  sortTeamMembers,
+  SSTT_MEMBERS,
+  SSTT_SHIFTS,
+  vacationPlanIdFromYearMember,
+  weekIdFromMonday,
+} from './utils/dateAndShift';
+import { buildJanuary2027Entries, JANUARY_2027_WEEKS } from './utils/january2027Preset';
+import { callScheduleApi, LockedAbsenceInput, PreviousWeekContext } from './utils/localPlanner';
+import { exportSchedulePdf } from './utils/pdfExport';
+
+function buildWeekLockedAbsencesFromPlans(
+  ws: TeamWorkspace,
+  targetWeekStart: string,
+  allowedDayIndices?: Set<number>
+): LockedAbsenceInput[] {
+  const plans = ws.vacationPlans || [];
+  if (plans.length === 0) return [];
+  const shiftMap = new Map(ws.shiftTypes.map(s => [s.id, s]));
+  const members = sortTeamMembers(ws.teamMembers).filter(m => m.active);
+  const result: LockedAbsenceInput[] = [];
+
+  members.forEach(member => {
+    for (let d = 0; d < 7; d++) {
+      if (allowedDayIndices && !allowedDayIndices.has(d)) continue;
+      const iso = addDays(targetWeekStart, d);
+      const yr = Number(iso.slice(0, 4));
+      const plan = plans.find(p => Number(p.year) === yr && p.memberId === member.id);
+      const shiftId = plan?.days?.[iso];
+      if (!shiftId) continue;
+      const sh = shiftMap.get(shiftId);
+      if (!sh || !isAbsenceShift(sh)) continue;
+      result.push({
+        memberId: member.id,
+        memberName: member.name,
+        dayIndex: d,
+        shiftTypeId: sh.id,
+        shiftCode: sh.code,
+        shiftName: sh.name,
+      });
+    }
+  });
+  return result;
+}
+
+function formatDayNumbersCompact(days: number[]): string {
+  const sorted = Array.from(new Set(days)).sort((a, b) => a - b);
+  if (sorted.length === 0) return '';
+  const ranges: string[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === prev + 1) {
+      prev = sorted[i];
+    } else {
+      ranges.push(start === prev ? `${start}` : `${start}–${prev}`);
+      start = sorted[i];
+      prev = sorted[i];
+    }
+  }
+  ranges.push(start === prev ? `${start}` : `${start}–${prev}`);
+  return ranges.join(', ');
+}
+
+interface LocalDemoStore {
+  teams: Team[];
+  workspaces: Record<string, TeamWorkspace>;
+  entriesByTeamWeek: Record<string, Record<string, ScheduleEntry[]>>;
+}
+
+class AppErrorBoundary extends Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'Error inesperado en la aplicación.' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#f6f8f7] flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-rose-200 rounded-2xl p-6 space-y-3">
+            <h2 className="text-base font-bold text-rose-800">No se pudo completar la operación</h2>
+            <p className="text-xs text-slate-600 break-words">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white text-xs font-semibold cursor-pointer"
+            >
+              Recargar aplicación
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function createInitialAiState(weekStart: string, instructions = ''): AiTeamState {
+  return {
+    expanded: true,
+    showRotationAdvanced: false,
+    rotationOptions: {
+      ...DEFAULT_ROTATION_OPTIONS,
+      excludeFromTardesMemberIds: [...DEFAULT_ROTATION_OPTIONS.excludeFromTardesMemberIds],
+    },
+    instructions,
+    syncedWeekStart: weekStart,
+    questions: [],
+    answers: {},
+    chatHistory: [],
+    chatInput: '',
+    warnings: [],
+    loadingMode: null,
+    generateProgress: null,
+    multiWeekResultMsg: null,
+    errorMsg: null,
+    selectedWeekCount: 1,
+  };
+}
+
+function buildInitialLocalDemoStore(): LocalDemoStore {
+  const defaultTeam: Team = {
+    id: DEFAULT_TEAM_ID,
+    ownerId: 'local_demo',
+    name: 'Equipo principal',
+    description: '',
+    isDefault: true,
+  };
+  const sampleMembers: TeamMember[] = [
+    {
+      id: 'mem_1',
+      name: 'Rafa',
+      role: 'Encargado/a',
+      allowedShiftIds: [],
+      preferredShiftIds: [],
+      unavailableDays: [],
+      maxWeeklyShifts: 5,
+      notes: '',
+      sortOrder: 0,
+      active: true,
+    },
+    {
+      id: 'mem_2',
+      name: 'Paco',
+      role: 'Técnico/a',
+      allowedShiftIds: [],
+      preferredShiftIds: [],
+      unavailableDays: [],
+      maxWeeklyShifts: 5,
+      notes: '',
+      sortOrder: 1,
+      active: true,
+    },
+    {
+      id: 'mem_3',
+      name: 'Juan',
+      role: 'Operario/a',
+      allowedShiftIds: [],
+      preferredShiftIds: [],
+      unavailableDays: [],
+      maxWeeklyShifts: 5,
+      notes: '',
+      sortOrder: 2,
+      active: true,
+    },
+  ];
+  return {
+    teams: [defaultTeam],
+    workspaces: {
+      [DEFAULT_TEAM_ID]: {
+        shiftTypes: DEFAULT_SHIFTS.map(s => ({ ...s })),
+        teamMembers: sampleMembers,
+        schedules: [],
+        entries: [],
+        ledgers: [],
+        vacationPlans: [],
+      },
+    },
+    entriesByTeamWeek: {
+      [DEFAULT_TEAM_ID]: {},
+    },
+  };
+}
+
+function loadLocalDemoStore(): LocalDemoStore {
+  try {
+    const raw = localStorage.getItem(LOCAL_DEMO_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as LocalDemoStore;
+      if (parsed && Array.isArray(parsed.teams) && parsed.teams.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return buildInitialLocalDemoStore();
+}
+
+function clampStr(value: unknown, max: number): string {
+  return String(value ?? '').trim().slice(0, max);
+}
+
+function TurnosProApp() {
+  const [user, setUser] = useState<AppUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+
+  const [tab, setTab] = useState<AppTab>('cuadrante');
+  const [scope, setScope] = useState<ScheduleScope>('semana');
+  const [weekStart, setWeekStart] = useState<string>(() => getMondayIso());
+  const [monthCursor, setMonthCursor] = useState<{ year: number; month: number }>(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [activeTeamId, setActiveTeamId] = useState<string>(DEFAULT_TEAM_ID);
+  const [viewMode, setViewMode] = useState<ViewMode>('all');
+  const [workspaces, setWorkspaces] = useState<Record<string, TeamWorkspace>>({});
+  const [monthEntries, setMonthEntries] = useState<Record<string, Record<string, ScheduleEntry[]>>>({});
+
+  const [roleFilterByTeam, setRoleFilterByTeam] = useState<Record<string, string>>({});
+  const [sortModeByTeam, setSortModeByTeam] = useState<Record<string, boolean>>({});
+  const [selectedShift, setSelectedShift] = useState<{ teamId: string; shiftTypeId: string } | null>(null);
+  const [selectedEntry, setSelectedEntry] = useState<{ teamId: string; entryId: string } | null>(null);
+  const [selectedMonthShift, setSelectedMonthShift] = useState<{ teamId: string; shiftTypeId: string } | null>(null);
+
+  const [aiByTeam, setAiByTeam] = useState<Record<string, AiTeamState>>({});
+  const [cellPicker, setCellPicker] = useState<CellPickerState | null>(null);
+  const [monthPicker, setMonthPicker] = useState<MonthPickerState | null>(null);
+  const [aiWeeksModalTeamId, setAiWeeksModalTeamId] = useState<string | null>(null);
+  const [monthPlanModalTeamId, setMonthPlanModalTeamId] = useState<string | null>(null);
+  const [statsModal, setStatsModal] = useState<StatsModalState | null>(null);
+  const [allStatsEntries, setAllStatsEntries] = useState<ScheduleEntry[]>([]);
+  const [clearModal, setClearModal] = useState<ClearModalState | null>(null);
+  const [memberModal, setMemberModal] = useState<MemberModalState | null>(null);
+  const [shiftModal, setShiftModal] = useState<ShiftModalState | null>(null);
+  const [teamModal, setTeamModal] = useState<TeamModalState | null>(null);
+  const [accountingYear, setAccountingYear] = useState<number>(() => new Date().getFullYear());
+  const [vacationsYear, setVacationsYear] = useState<number>(() => new Date().getFullYear());
+  const [yearEntriesByTeam, setYearEntriesByTeam] = useState<Record<string, ScheduleEntry[]>>({});
+  const [loadingYearEntries, setLoadingYearEntries] = useState(false);
+
+  const localStoreRef = useRef<LocalDemoStore>(loadLocalDemoStore());
+  const seededAbsencesRef = useRef<Set<string>>(new Set());
+
+  const weekId = useMemo(() => weekIdFromMonday(weekStart), [weekStart]);
+  const weekLabel = useMemo(() => formatWeekLabel(weekStart), [weekStart]);
+  const monthLabel = useMemo(
+    () => `${FULL_MONTHS[monthCursor.month]} ${monthCursor.year}`,
+    [monthCursor]
+  );
+  const monthRows = useMemo(
+    () => getWeeksInMonth(monthCursor.year, monthCursor.month),
+    [monthCursor]
+  );
+
+  const activeTeam = useMemo(
+    () => teams.find(t => t.id === activeTeamId) || teams[0],
+    [teams, activeTeamId]
+  );
+
+  const visibleTeams = useMemo(() => {
+    if (viewMode === 'single' && activeTeam) return [activeTeam];
+    return teams;
+  }, [teams, viewMode, activeTeam]);
+
+  const getAiState = useCallback(
+    (teamId: string): AiTeamState => {
+      if (aiByTeam[teamId]) return aiByTeam[teamId];
+      const sched = (workspaces[teamId]?.schedules || []).find(s => s.id === weekId);
+      return createInitialAiState(weekStart, sched?.instructions || '');
+    },
+    [aiByTeam, workspaces, weekId, weekStart]
+  );
+
+  const updateAiState = useCallback(
+    (teamId: string, patch: Partial<AiTeamState>) => {
+      setAiByTeam(prev => {
+        const current = prev[teamId] || createInitialAiState(weekStart);
+        return {
+          ...prev,
+          [teamId]: { ...current, ...patch },
+        };
+      });
+    },
+    [weekStart]
+  );
+
+  const syncLocalDemoToReact = useCallback(
+    (targetWeekId: string, targetMonthRows: typeof monthRows) => {
+      const store = localStoreRef.current;
+      try {
+        localStorage.setItem(LOCAL_DEMO_STORAGE_KEY, JSON.stringify(store));
+      } catch {
+        // ignore quota errors
+      }
+      setTeams([...store.teams]);
+      const nextWorkspaces: Record<string, TeamWorkspace> = {};
+      const nextMonth: Record<string, Record<string, ScheduleEntry[]>> = {};
+      store.teams.forEach(t => {
+        const ws = store.workspaces[t.id] || {
+          shiftTypes: DEFAULT_SHIFTS.map(s => ({ ...s })),
+          teamMembers: [],
+          schedules: [],
+          entries: [],
+          ledgers: [],
+          vacationPlans: [],
+        };
+        const teamWeeks = store.entriesByTeamWeek[t.id] || {};
+        nextWorkspaces[t.id] = {
+          ...ws,
+          ledgers: [...(ws.ledgers || [])],
+          vacationPlans: [...(ws.vacationPlans || [])],
+          entries: [...(teamWeeks[targetWeekId] || [])],
+        };
+        nextMonth[t.id] = {};
+        targetMonthRows.forEach(row => {
+          nextMonth[t.id][row.weekId] = [...(teamWeeks[row.weekId] || [])];
+        });
+      });
+      setWorkspaces(nextWorkspaces);
+      setMonthEntries(nextMonth);
+    },
+    []
+  );
+
+  useEffect(() => {
+    testConnection();
+    const isDemoActive = sessionStorage.getItem('turnospro_demo_session') === '1';
+    if (isDemoActive) {
+      setUser({
+        uid: 'local_demo',
+        email: null,
+        displayName: 'Modo local',
+        isLocalDemo: true,
+      });
+      setAuthReady(true);
+      return;
+    }
+
+    const hadPendingRedirect = sessionStorage.getItem('turnospro_pending_redirect') === '1';
+    getRedirectResult(auth)
+      .then(result => {
+        if (hadPendingRedirect) {
+          sessionStorage.removeItem('turnospro_pending_redirect');
+        }
+        if (result?.user) {
+          setAuthError(null);
+          setUser({
+            uid: result.user.uid,
+            email: result.user.email,
+            displayName: result.user.displayName,
+            isLocalDemo: false,
+          });
+        } else if (hadPendingRedirect && !auth.currentUser) {
+          setAuthError(
+            'El navegador bloqueó el retorno de sesión dentro de esta vista previa. Pulsa "Entrar con Google" o abre la app en una pestaña nueva.'
+          );
+        }
+      })
+      .catch(err => {
+        sessionStorage.removeItem('turnospro_pending_redirect');
+        setAuthError(formatAuthErr(err));
+      });
+
+    const unsub = onAuthStateChanged(auth, fbUser => {
+      if (fbUser) {
+        sessionStorage.removeItem('turnospro_pending_redirect');
+        setAuthError(null);
+        setUser({
+          uid: fbUser.uid,
+          email: fbUser.email,
+          displayName: fbUser.displayName,
+          isLocalDemo: false,
+        });
+      } else {
+        setUser(null);
+        setTeams([]);
+        setWorkspaces({});
+        setMonthEntries({});
+        setYearEntriesByTeam({});
+      }
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!user || !user.isLocalDemo) return;
+    syncLocalDemoToReact(weekId, monthRows);
+  }, [user, weekId, monthRows, syncLocalDemoToReact]);
+
+  useEffect(() => {
+    if (!authReady || !user || user.isLocalDemo) return;
+    let cancelled = false;
+    const uid = user.uid;
+
+    const initUserWorkspace = async () => {
+      const userDocPath = `users/${uid}`;
+      try {
+        await setDoc(
+          doc(db, 'users', uid),
+          {
+            uid,
+            email: clampStr(user.email || '', 200),
+            displayName: clampStr(user.displayName || '', 120),
+          },
+          { merge: true }
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, userDocPath);
+      }
+
+      const teamsPath = `users/${uid}/teams`;
+      const teamsColRef = query(collection(db, 'users', uid, 'teams'), where('ownerId', '==', uid), limit(50));
+      let teamsSnap;
+      try {
+        teamsSnap = await getDocs(teamsColRef);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, teamsPath);
+      }
+      if (cancelled || !teamsSnap) return;
+
+      if (teamsSnap.empty) {
+        const defaultTeam: Team = {
+          id: DEFAULT_TEAM_ID,
+          ownerId: uid,
+          name: 'Equipo principal',
+          description: '',
+          isDefault: true,
+        };
+        const defaultTeamDocPath = `users/${uid}/teams/${DEFAULT_TEAM_ID}`;
+        try {
+          await setDoc(doc(db, 'users', uid, 'teams', DEFAULT_TEAM_ID), defaultTeam, { merge: true });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, defaultTeamDocPath);
+        }
+        const shiftsPath = teamSubColPath(uid, DEFAULT_TEAM_ID, 'shiftTypes');
+        try {
+          const shiftsSnap = await getDocs(
+            query(teamSubCol(uid, DEFAULT_TEAM_ID, 'shiftTypes'), where('ownerId', '==', uid), limit(50))
+          );
+          if (shiftsSnap.empty) {
+            const batch = writeBatch(db);
+            DEFAULT_SHIFTS.forEach(sh => {
+              batch.set(teamSubDoc(uid, DEFAULT_TEAM_ID, 'shiftTypes', sh.id), {
+                ...sh,
+                ownerId: uid,
+              });
+            });
+            await batch.commit();
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, shiftsPath);
+        }
+      }
+    };
+
+    initUserWorkspace().catch(err => {
+      setWorkspaceError(err instanceof Error ? err.message : formatAuthErr(err));
+    });
+
+    const teamsPath = `users/${uid}/teams`;
+    const unsubTeams = onSnapshot(
+      query(collection(db, 'users', uid, 'teams'), where('ownerId', '==', uid), limit(50)),
+      snap => {
+        const loaded: Team[] = snap.docs.map(d => ({
+          id: d.id,
+          ...(d.data() as Omit<Team, 'id'>),
+        }));
+        if (loaded.length === 0) {
+          setTeams([
+            {
+              id: DEFAULT_TEAM_ID,
+              ownerId: uid,
+              name: 'Equipo principal',
+              description: '',
+              isDefault: true,
+            },
+          ]);
+        } else {
+          loaded.sort((a, b) => {
+            if (a.isDefault && !b.isDefault) return -1;
+            if (!a.isDefault && b.isDefault) return 1;
+            return String(a.name || '').localeCompare(String(b.name || ''), 'es');
+          });
+          setTeams(loaded);
+        }
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, teamsPath);
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubTeams();
+    };
+  }, [authReady, user]);
+
+  useEffect(() => {
+    if (teams.length > 0 && !teams.some(t => t.id === activeTeamId)) {
+      setActiveTeamId(teams[0].id);
+    }
+  }, [teams, activeTeamId]);
+
+  useEffect(() => {
+    if (!authReady || !user || user.isLocalDemo || teams.length === 0) return;
+
+    const uid = user.uid;
+    const unsubs: Array<() => void> = [];
+
+    teams.forEach(team => {
+      const shiftPath = teamSubColPath(uid, team.id, 'shiftTypes');
+      unsubs.push(
+        onSnapshot(
+          query(teamSubCol(uid, team.id, 'shiftTypes'), where('ownerId', '==', uid), limit(100)),
+          snap => {
+            const shifts: ShiftType[] = snap.docs.map(d => ({
+              id: d.id,
+              ...(d.data() as Omit<ShiftType, 'id'>),
+            }));
+
+            const seedKey = `${uid}::${team.id}`;
+            if (!seededAbsencesRef.current.has(seedKey) && shifts.length > 0) {
+              const missing = DEFAULT_ABSENCE_SHIFTS.filter(abs => !shifts.some(s => s.id === abs.id));
+              seededAbsencesRef.current.add(seedKey);
+              if (missing.length > 0) {
+                const batch = writeBatch(db);
+                missing.forEach(m => {
+                  batch.set(teamSubDoc(uid, team.id, 'shiftTypes', m.id), {
+                    ...m,
+                    ownerId: uid,
+                  });
+                });
+                batch.commit().catch(err => handleFirestoreError(err, OperationType.WRITE, shiftPath));
+              }
+            }
+
+            setWorkspaces(prev => {
+              const curr = prev[team.id] || {
+                shiftTypes: [],
+                teamMembers: [],
+                schedules: [],
+                entries: [],
+              };
+              return { ...prev, [team.id]: { ...curr, shiftTypes: shifts } };
+            });
+          },
+          err => {
+            handleFirestoreError(err, OperationType.LIST, shiftPath);
+          }
+        )
+      );
+
+      const memberPath = teamSubColPath(uid, team.id, 'teamMembers');
+      unsubs.push(
+        onSnapshot(
+          query(teamSubCol(uid, team.id, 'teamMembers'), where('ownerId', '==', uid), limit(200)),
+          snap => {
+            const members: TeamMember[] = snap.docs.map(d => ({
+              id: d.id,
+              ...(d.data() as Omit<TeamMember, 'id'>),
+            }));
+            setWorkspaces(prev => {
+              const curr = prev[team.id] || {
+                shiftTypes: [],
+                teamMembers: [],
+                schedules: [],
+                entries: [],
+              };
+              return { ...prev, [team.id]: { ...curr, teamMembers: members } };
+            });
+          },
+          err => {
+            handleFirestoreError(err, OperationType.LIST, memberPath);
+          }
+        )
+      );
+
+      const schedPath = teamSubColPath(uid, team.id, 'weeklySchedules');
+      unsubs.push(
+        onSnapshot(
+          query(teamSubCol(uid, team.id, 'weeklySchedules'), where('ownerId', '==', uid), limit(200)),
+          snap => {
+            const schedules: WeeklySchedule[] = snap.docs.map(d => {
+              const data = d.data() as WeeklySchedule & { shiftOverridesJson?: string };
+              return {
+                ...data,
+                id: d.id,
+                shiftOverrides: data.shiftOverrides || parseOverrides(data.shiftOverridesJson),
+              };
+            });
+            setWorkspaces(prev => {
+              const curr = prev[team.id] || {
+                shiftTypes: [],
+                teamMembers: [],
+                schedules: [],
+                entries: [],
+              };
+              return { ...prev, [team.id]: { ...curr, schedules } };
+            });
+          },
+          err => {
+            handleFirestoreError(err, OperationType.LIST, schedPath);
+          }
+        )
+      );
+
+      const ledgerPath = teamSubColPath(uid, team.id, 'annualHourLedgers');
+      unsubs.push(
+        onSnapshot(
+          query(teamSubCol(uid, team.id, 'annualHourLedgers'), where('ownerId', '==', uid), limit(200)),
+          snap => {
+            const ledgers: AnnualHourLedger[] = snap.docs.map(d => ({
+              id: d.id,
+              ...(d.data() as Omit<AnnualHourLedger, 'id'>),
+            }));
+            setWorkspaces(prev => {
+              const curr = prev[team.id] || {
+                shiftTypes: [],
+                teamMembers: [],
+                schedules: [],
+                entries: [],
+                ledgers: [],
+              };
+              return { ...prev, [team.id]: { ...curr, ledgers } };
+            });
+          },
+          err => {
+            handleFirestoreError(err, OperationType.LIST, ledgerPath);
+          }
+        )
+      );
+
+      const vacPlanPath = teamSubColPath(uid, team.id, 'annualVacationPlans');
+      unsubs.push(
+        onSnapshot(
+          query(teamSubCol(uid, team.id, 'annualVacationPlans'), where('ownerId', '==', uid), limit(200)),
+          snap => {
+            const vacationPlans: AnnualVacationPlan[] = snap.docs.map(d => ({
+              id: d.id,
+              ...(d.data() as Omit<AnnualVacationPlan, 'id'>),
+            }));
+            setWorkspaces(prev => {
+              const curr = prev[team.id] || {
+                shiftTypes: [],
+                teamMembers: [],
+                schedules: [],
+                entries: [],
+                ledgers: [],
+                vacationPlans: [],
+              };
+              return { ...prev, [team.id]: { ...curr, vacationPlans } };
+            });
+          },
+          err => {
+            handleFirestoreError(err, OperationType.LIST, vacPlanPath);
+          }
+        )
+      );
+
+      const entriesPath = entriesColPath(uid, team.id, weekId);
+      unsubs.push(
+        onSnapshot(
+          query(entriesCol(uid, team.id, weekId), where('ownerId', '==', uid), limit(500)),
+          snap => {
+            const entries: ScheduleEntry[] = snap.docs.map(d => ({
+              id: d.id,
+              ...(d.data() as Omit<ScheduleEntry, 'id'>),
+            }));
+            setWorkspaces(prev => {
+              const curr = prev[team.id] || {
+                shiftTypes: [],
+                teamMembers: [],
+                schedules: [],
+                entries: [],
+                ledgers: [],
+              };
+              return { ...prev, [team.id]: { ...curr, entries } };
+            });
+          },
+          err => {
+            handleFirestoreError(err, OperationType.LIST, entriesPath);
+          }
+        )
+      );
+    });
+
+    return () => {
+      unsubs.forEach(u => u());
+    };
+  }, [authReady, user, teams, weekId]);
+
+  useEffect(() => {
+    if (!authReady || !user || user.isLocalDemo || teams.length === 0) return;
+    if (scope !== 'mes' && tab !== 'nocturnidad' && !statsModal) return;
+
+    const uid = user.uid;
+    const unsubs: Array<() => void> = [];
+    teams.forEach(team => {
+      monthRows.forEach(row => {
+        const path = entriesColPath(uid, team.id, row.weekId);
+        unsubs.push(
+          onSnapshot(
+            query(entriesCol(uid, team.id, row.weekId), where('ownerId', '==', uid), limit(500)),
+            snap => {
+              const entries: ScheduleEntry[] = snap.docs.map(d => ({
+                id: d.id,
+                ...(d.data() as Omit<ScheduleEntry, 'id'>),
+              }));
+              setMonthEntries(prev => ({
+                ...prev,
+                [team.id]: {
+                  ...(prev[team.id] || {}),
+                  [row.weekId]: entries,
+                },
+              }));
+            },
+            err => {
+              handleFirestoreError(err, OperationType.LIST, path);
+            }
+          )
+        );
+      });
+    });
+
+    return () => {
+      unsubs.forEach(u => u());
+    };
+  }, [authReady, user, teams, scope, tab, monthRows, statsModal]);
+
+  const activeTeamScheduleCount = activeTeam ? (workspaces[activeTeam.id]?.schedules || []).length : 0;
+  const activeTeamCurrentEntriesCount = activeTeam ? (workspaces[activeTeam.id]?.entries || []).length : 0;
+
+  useEffect(() => {
+    if (tab !== 'contabilidad' || !user || !activeTeam) return;
+    const teamId = activeTeam.id;
+
+    if (user.isLocalDemo) {
+      const teamWeeks = localStoreRef.current.entriesByTeamWeek[teamId] || {};
+      const combined = Object.values(teamWeeks).flat();
+      setYearEntriesByTeam(prev => ({ ...prev, [teamId]: combined }));
+      return;
+    }
+
+    const schedules = workspaces[teamId]?.schedules || [];
+    const minBoundary = `${accountingYear - 1}-12-20`;
+    const maxBoundary = `${accountingYear + 1}-01-07`;
+    const targetWeekIds = Array.from(
+      new Set(
+        schedules
+          .filter(s => s.weekStart >= minBoundary && s.weekStart <= maxBoundary)
+          .map(s => s.id)
+      )
+    );
+
+    if (targetWeekIds.length === 0) {
+      setYearEntriesByTeam(prev => ({ ...prev, [teamId]: [] }));
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingYearEntries(true);
+    Promise.all(
+      targetWeekIds.map(wId =>
+        getDocs(query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500)))
+      )
+    )
+      .then(snaps => {
+        if (cancelled) return;
+        const combined: ScheduleEntry[] = [];
+        snaps.forEach(snap => {
+          snap.docs.forEach(d => {
+            combined.push({ id: d.id, ...(d.data() as Omit<ScheduleEntry, 'id'>) });
+          });
+        });
+        setYearEntriesByTeam(prev => ({ ...prev, [teamId]: combined }));
+      })
+      .catch(err => {
+        if (!cancelled) {
+          handleFirestoreError(err, OperationType.LIST, entriesColPath(user.uid, teamId, weekId));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingYearEntries(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, user, activeTeam?.id, accountingYear, activeTeamScheduleCount, activeTeamCurrentEntriesCount]);
+
+  useEffect(() => {
+    setAiByTeam(prev => {
+      let changed = false;
+      const next = { ...prev };
+      teams.forEach(t => {
+        const cur = next[t.id];
+        const sched = (workspaces[t.id]?.schedules || []).find(s => s.id === weekId);
+        if (!cur || cur.syncedWeekStart !== weekStart) {
+          changed = true;
+          next[t.id] = {
+            ...(cur || createInitialAiState(weekStart)),
+            syncedWeekStart: weekStart,
+            instructions: sched?.instructions || (cur?.instructions || ''),
+            warnings: [],
+            multiWeekResultMsg: null,
+          };
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [weekStart, weekId, teams, workspaces]);
+
+  const selectWeek = (mondayIso: string) => {
+    setWeekStart(mondayIso);
+    const dt = parseIsoDate(mondayIso);
+    setMonthCursor({ year: dt.getFullYear(), month: dt.getMonth() });
+  };
+
+  const stepMonth = (delta: number) => {
+    setMonthCursor(prev => {
+      const dt = new Date(prev.year, prev.month + delta, 1);
+      return { year: dt.getFullYear(), month: dt.getMonth() };
+    });
+  };
+
+  const resetCurrentMonth = () => {
+    const now = new Date();
+    setMonthCursor({ year: now.getFullYear(), month: now.getMonth() });
+  };
+
+  const ensureScheduleDoc = async (
+    teamId: string,
+    targetWeekStart: string,
+    targetWeekLabel: string,
+    patch: Partial<WeeklySchedule> = {}
+  ) => {
+    if (!user) return;
+    const wId = weekIdFromMonday(targetWeekStart);
+    const existingSched = (workspaces[teamId]?.schedules || []).find(s => s.id === wId);
+    const hasPatch = Object.keys(patch).length > 0;
+    if (existingSched && !hasPatch) return;
+
+    const cleanPatch: Partial<WeeklySchedule> = { ...patch };
+    if (cleanPatch.instructions !== undefined) {
+      cleanPatch.instructions = clampStr(cleanPatch.instructions, 1000);
+    }
+    if (cleanPatch.summary !== undefined) {
+      cleanPatch.summary = clampStr(cleanPatch.summary, 800);
+    }
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      const ws = store.workspaces[teamId];
+      if (!ws) return;
+      const idx = ws.schedules.findIndex(s => s.id === wId);
+      const base: WeeklySchedule =
+        idx >= 0
+          ? ws.schedules[idx]
+          : {
+              id: wId,
+              ownerId: user.uid,
+              weekStart: targetWeekStart,
+              label: clampStr(targetWeekLabel, 80),
+              status: 'draft',
+            };
+      const updated = { ...base, ...cleanPatch };
+      if (idx >= 0) ws.schedules[idx] = updated;
+      else ws.schedules.push(updated);
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const schedPath = `${teamSubColPath(user.uid, teamId, 'weeklySchedules')}/${sanitizeId(wId)}`;
+    try {
+      await setDoc(
+        teamSubDoc(user.uid, teamId, 'weeklySchedules', wId),
+        {
+          id: sanitizeId(wId),
+          ownerId: user.uid,
+          weekStart: targetWeekStart,
+          label: clampStr(targetWeekLabel, 80),
+          status: existingSched?.status || 'draft',
+          ...cleanPatch,
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, schedPath);
+    }
+  };
+
+  const setMemberDayShift = async (
+    teamId: string,
+    dayIndex: number,
+    shiftTypeId: string,
+    member: TeamMember,
+    targetWeekStart = weekStart,
+    targetWeekLabel = weekLabel
+  ) => {
+    if (!user) return;
+    const targetWeekId = weekIdFromMonday(targetWeekStart);
+    const entryId = sanitizeId(`${member.id}__d${dayIndex}__${shiftTypeId}`);
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      if (!store.entriesByTeamWeek[teamId]) store.entriesByTeamWeek[teamId] = {};
+      const existing = store.entriesByTeamWeek[teamId][targetWeekId] || [];
+      const filtered = existing.filter(e => !(e.memberId === member.id && e.dayIndex === dayIndex));
+      filtered.push({
+        id: entryId,
+        ownerId: user.uid,
+        weekId: targetWeekId,
+        dayIndex,
+        shiftTypeId,
+        memberId: member.id,
+        memberName: clampStr(member.name, 80),
+        note: '',
+      });
+      store.entriesByTeamWeek[teamId][targetWeekId] = filtered;
+      await ensureScheduleDoc(teamId, targetWeekStart, targetWeekLabel);
+      return;
+    }
+
+    await ensureScheduleDoc(teamId, targetWeekStart, targetWeekLabel);
+    const currentEntries =
+      targetWeekId === weekId
+        ? workspaces[teamId]?.entries || []
+        : monthEntries[teamId]?.[targetWeekId] || [];
+    const toRemove = currentEntries.filter(
+      e => e.memberId === member.id && e.dayIndex === dayIndex
+    );
+
+    const colPath = entriesColPath(user.uid, teamId, targetWeekId);
+    try {
+      const batch = writeBatch(db);
+      toRemove.forEach(e => {
+        batch.delete(entryDoc(user.uid, teamId, targetWeekId, e.id));
+      });
+      batch.set(entryDoc(user.uid, teamId, targetWeekId, entryId), {
+        id: entryId,
+        ownerId: user.uid,
+        weekId: targetWeekId,
+        dayIndex,
+        shiftTypeId: sanitizeId(shiftTypeId),
+        memberId: sanitizeId(member.id),
+        memberName: clampStr(member.name, 80),
+        note: '',
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, colPath);
+    }
+  };
+
+  const deleteEntry = async (teamId: string, entryId: string, targetWeekId = weekId) => {
+    if (!user) return;
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      const list = store.entriesByTeamWeek[teamId]?.[targetWeekId] || [];
+      if (store.entriesByTeamWeek[teamId]) {
+        store.entriesByTeamWeek[teamId][targetWeekId] = list.filter(e => e.id !== entryId);
+      }
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+    const path = `${entriesColPath(user.uid, teamId, targetWeekId)}/${sanitizeId(entryId)}`;
+    try {
+      await deleteDoc(entryDoc(user.uid, teamId, targetWeekId, entryId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
+  const moveEntry = async (
+    teamId: string,
+    entryId: string,
+    targetDayIndex: number,
+    targetShiftId: string,
+    targetMember: TeamMember
+  ) => {
+    if (!user) return;
+    const entries = workspaces[teamId]?.entries || [];
+    const oldEntry = entries.find(e => e.id === entryId);
+    if (!oldEntry) return;
+    if (oldEntry.memberId === targetMember.id && oldEntry.dayIndex === targetDayIndex) {
+      setSelectedEntry(null);
+      return;
+    }
+    const newId = sanitizeId(`${targetMember.id}__d${targetDayIndex}__${targetShiftId}`);
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      const list = store.entriesByTeamWeek[teamId]?.[weekId] || [];
+      const filtered = list.filter(
+        e => e.id !== entryId && !(e.memberId === targetMember.id && e.dayIndex === targetDayIndex)
+      );
+      filtered.push({
+        id: newId,
+        ownerId: user.uid,
+        weekId,
+        dayIndex: targetDayIndex,
+        shiftTypeId: targetShiftId,
+        memberId: targetMember.id,
+        memberName: clampStr(targetMember.name, 80),
+        note: clampStr(oldEntry.note || '', 300),
+      });
+      if (!store.entriesByTeamWeek[teamId]) store.entriesByTeamWeek[teamId] = {};
+      store.entriesByTeamWeek[teamId][weekId] = filtered;
+      syncLocalDemoToReact(weekId, monthRows);
+      setSelectedEntry(null);
+      return;
+    }
+
+    const replacing = entries.filter(
+      e => e.memberId === targetMember.id && e.dayIndex === targetDayIndex && e.id !== entryId
+    );
+    const colPath = entriesColPath(user.uid, teamId, weekId);
+    try {
+      const batch = writeBatch(db);
+      batch.delete(entryDoc(user.uid, teamId, weekId, entryId));
+      replacing.forEach(e => batch.delete(entryDoc(user.uid, teamId, weekId, e.id)));
+      batch.set(entryDoc(user.uid, teamId, weekId, newId), {
+        id: newId,
+        ownerId: user.uid,
+        weekId,
+        dayIndex: targetDayIndex,
+        shiftTypeId: sanitizeId(targetShiftId),
+        memberId: sanitizeId(targetMember.id),
+        memberName: clampStr(targetMember.name, 80),
+        note: clampStr(oldEntry.note || '', 300),
+      });
+      await batch.commit();
+      setSelectedEntry(null);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, colPath);
+    }
+  };
+
+  const offsetWeekHours = async (teamId: string, delta: number) => {
+    const ws = workspaces[teamId];
+    if (!ws) return;
+    const sched = ws.schedules.find(s => s.id === weekId);
+    const nextOverrides: Record<string, ShiftOverride> = { ...(sched?.shiftOverrides || {}) };
+    ws.shiftTypes
+      .filter(s => s.active && !isAbsenceShift(s))
+      .forEach(sh => {
+        const curStart = nextOverrides[sh.id]?.startTime || sh.startTime;
+        const curEnd = nextOverrides[sh.id]?.endTime || sh.endTime;
+        nextOverrides[sh.id] = {
+          startTime: shiftHourString(curStart, delta),
+          endTime: shiftHourString(curEnd, delta),
+        };
+      });
+    await ensureScheduleDoc(teamId, weekStart, weekLabel, {
+      shiftOverrides: nextOverrides,
+    });
+  };
+
+  const moveMemberOrder = async (
+    teamId: string,
+    memberId: string,
+    delta: number,
+    onlyActive: boolean
+  ) => {
+    if (!user) return;
+    const ws = workspaces[teamId];
+    if (!ws) return;
+    const list = sortTeamMembers(
+      onlyActive ? ws.teamMembers.filter(m => m.active) : ws.teamMembers
+    );
+    const idx = list.findIndex(m => m.id === memberId);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+    const reordered = [...list];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(targetIdx, 0, moved);
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      reordered.forEach((m, i) => {
+        const ref = store.workspaces[teamId].teamMembers.find(x => x.id === m.id);
+        if (ref) ref.sortOrder = i;
+      });
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const colPath = teamSubColPath(user.uid, teamId, 'teamMembers');
+    try {
+      const batch = writeBatch(db);
+      reordered.forEach((m, i) => {
+        batch.set(teamSubDoc(user.uid, teamId, 'teamMembers', m.id), { sortOrder: i }, { merge: true });
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, colPath);
+    }
+  };
+
+  const reorderMembersDrag = async (teamId: string, dragId: string, dropId: string) => {
+    if (!user || dragId === dropId) return;
+    const ws = workspaces[teamId];
+    if (!ws) return;
+    const list = sortTeamMembers(ws.teamMembers);
+    const fromIdx = list.findIndex(m => m.id === dragId);
+    const toIdx = list.findIndex(m => m.id === dropId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const reordered = [...list];
+    const [moved] = reordered.splice(fromIdx, 1);
+    reordered.splice(toIdx, 0, moved);
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      reordered.forEach((m, i) => {
+        const ref = store.workspaces[teamId].teamMembers.find(x => x.id === m.id);
+        if (ref) ref.sortOrder = i;
+      });
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const colPath = teamSubColPath(user.uid, teamId, 'teamMembers');
+    try {
+      const batch = writeBatch(db);
+      reordered.forEach((m, i) => {
+        batch.set(teamSubDoc(user.uid, teamId, 'teamMembers', m.id), { sortOrder: i }, { merge: true });
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, colPath);
+    }
+  };
+
+  const saveMember = async (
+    teamId: string,
+    data: Omit<TeamMember, 'id'> & { id?: string }
+  ) => {
+    if (!user) return;
+    const ws = workspaces[teamId];
+    const id = data.id ? sanitizeId(data.id) : sanitizeId(`mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const sortOrder =
+      typeof data.sortOrder === 'number' ? data.sortOrder : ws?.teamMembers.length || 0;
+    const record: TeamMember = {
+      id,
+      ownerId: user.uid,
+      name: clampStr(data.name, 80),
+      role: clampStr(data.role, 60),
+      employeeNumber: clampStr(data.employeeNumber || '', 24),
+      vacationAllowance: Math.max(0, Math.min(365, Number(data.vacationAllowance ?? 30))),
+      allowedShiftIds: (data.allowedShiftIds || []).slice(0, 30),
+      preferredShiftIds: (data.preferredShiftIds || []).slice(0, 30),
+      unavailableDays: (data.unavailableDays || []).slice(0, 7),
+      maxWeeklyShifts: Math.max(1, Math.min(7, Number(data.maxWeeklyShifts || 5))),
+      notes: clampStr(data.notes, 500),
+      sortOrder,
+      active: data.active !== false,
+    };
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      const list = store.workspaces[teamId].teamMembers;
+      const idx = list.findIndex(m => m.id === id);
+      if (idx >= 0) list[idx] = record;
+      else list.push(record);
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const docPath = `${teamSubColPath(user.uid, teamId, 'teamMembers')}/${id}`;
+    try {
+      await setDoc(teamSubDoc(user.uid, teamId, 'teamMembers', id), record, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, docPath);
+    }
+  };
+
+  const saveLedger = async (teamId: string, ledger: AnnualHourLedger) => {
+    if (!user) return;
+    const yearInt = Math.max(2020, Math.min(2100, Math.trunc(Number(ledger.year || accountingYear))));
+    const cleanMemberId = sanitizeId(ledger.memberId);
+    const id = ledgerIdFromYearMember(yearInt, cleanMemberId);
+
+    const cleanMonths: Record<string, AnnualMonthHours> = {};
+    MONTH_KEYS.forEach(mk => {
+      const src = ledger.months?.[mk];
+      if (!src) return;
+      const mObj: AnnualMonthHours = {};
+      (
+        [
+          'hExtras',
+          'disfrutados',
+          'fuerzasMayor',
+          'vacaciones',
+          'bajasHoras',
+          'formacion',
+          'ccooHoras',
+          'otros',
+          'nocturnidadManual',
+        ] as const
+      ).forEach(k => {
+        const val = src[k];
+        if (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 1000) {
+          mObj[k] = Math.round(val * 100) / 100;
+        }
+      });
+      if (typeof src.note === 'string' && src.note.trim()) {
+        mObj.note = clampStr(src.note, 200);
+      }
+      if (Object.keys(mObj).length > 0) {
+        cleanMonths[mk] = mObj;
+      }
+    });
+
+    const record: AnnualHourLedger = {
+      id,
+      ownerId: user.uid,
+      year: yearInt,
+      memberId: cleanMemberId,
+      fuerzasMayorAllowance: Math.max(0, Math.min(500, Number(ledger.fuerzasMayorAllowance ?? 32))),
+      vacacionesAllowance: Math.max(0, Math.min(365, Number(ledger.vacacionesAllowance ?? 50))),
+      apDate: clampStr(ledger.apDate || '', 40),
+      observations: clampStr(ledger.observations || '', 1000),
+      months: cleanMonths,
+    };
+
+    if (user.isLocalDemo) {
+      const ws = localStoreRef.current.workspaces[teamId];
+      if (!ws) return;
+      if (!ws.ledgers) ws.ledgers = [];
+      const idx = ws.ledgers.findIndex(l => l.id === id);
+      if (idx >= 0) ws.ledgers[idx] = record;
+      else ws.ledgers.push(record);
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const docPath = `${teamSubColPath(user.uid, teamId, 'annualHourLedgers')}/${id}`;
+    try {
+      await setDoc(teamSubDoc(user.uid, teamId, 'annualHourLedgers', id), record, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, docPath);
+    }
+  };
+
+  const applyVacationDaysToExistingSchedules = async (
+    teamId: string,
+    memberDays: Array<{ memberId: string; memberName: string; days: Record<string, string> }>
+  ) => {
+    if (!user) return;
+    const byWeekStart = new Map<
+      string,
+      Array<{ dayIndex: number; memberId: string; memberName: string; shiftTypeId: string }>
+    >();
+
+    memberDays.forEach(item => {
+      Object.entries(item.days).forEach(([iso, shiftTypeId]) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return;
+        const dt = parseIsoDate(iso);
+        const mon = getMondayIso(dt);
+        const dayIndex = (dt.getDay() + 6) % 7;
+        if (!byWeekStart.has(mon)) byWeekStart.set(mon, []);
+        byWeekStart.get(mon)!.push({
+          dayIndex,
+          memberId: item.memberId,
+          memberName: item.memberName,
+          shiftTypeId,
+        });
+      });
+    });
+
+    if (byWeekStart.size === 0) return;
+
+    const weekStarts = Array.from(byWeekStart.keys()).sort();
+    const weekIds = weekStarts.map(weekIdFromMonday);
+    const existingByWeek = await readTeamWeeksEntries(teamId, weekIds);
+
+    for (const wStart of weekStarts) {
+      const wId = weekIdFromMonday(wStart);
+      const patches = byWeekStart.get(wStart) || [];
+      const patchKeys = new Set(patches.map(p => `${p.memberId}::${p.dayIndex}`));
+      const kept = (existingByWeek[wId] || []).filter(e => !patchKeys.has(`${e.memberId}::${e.dayIndex}`));
+      const added: ScheduleEntry[] = patches.map(p => ({
+        id: sanitizeId(`${p.memberId}__d${p.dayIndex}__${p.shiftTypeId}`),
+        ownerId: user.uid,
+        weekId: wId,
+        dayIndex: p.dayIndex,
+        shiftTypeId: sanitizeId(p.shiftTypeId),
+        memberId: sanitizeId(p.memberId),
+        memberName: clampStr(p.memberName, 80),
+        note: '',
+      }));
+      await saveWeekEntriesBatch(teamId, wStart, formatWeekLabel(wStart), [...kept, ...added]);
+    }
+
+    if (user.isLocalDemo) {
+      syncLocalDemoToReact(weekId, monthRows);
+    }
+  };
+
+  const saveVacationPlans = async (
+    teamId: string,
+    params: {
+      year: number;
+      replaceYear: boolean;
+      applyToSchedules: boolean;
+      sourceFileName: string;
+      memberDays: Array<{ memberId: string; memberName: string; days: Record<string, string> }>;
+    }
+  ) => {
+    if (!user) return;
+    const ws = workspaces[teamId];
+    if (!ws) return;
+
+    const yearInt = Math.max(2020, Math.min(2100, Math.trunc(Number(params.year || vacationsYear))));
+    const updatedAt = new Date().toISOString().slice(0, 19);
+    const sourceFileName = clampStr(params.sourceFileName || '', 160);
+    const existingPlansForYear = (ws.vacationPlans || []).filter(p => Number(p.year) === yearInt);
+
+    const recordsToSave: AnnualVacationPlan[] = params.memberDays.map(item => {
+      const cleanMemberId = sanitizeId(item.memberId);
+      const existingPlan = !params.replaceYear
+        ? existingPlansForYear.find(p => p.memberId === cleanMemberId)
+        : undefined;
+      const mergedDays: Record<string, string> = { ...(existingPlan?.days || {}) };
+      Object.entries(item.days).forEach(([iso, shiftId]) => {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(iso) && Number(iso.slice(0, 4)) === yearInt && Object.keys(mergedDays).length < 366) {
+          mergedDays[iso] = sanitizeId(shiftId);
+        }
+      });
+      return {
+        id: vacationPlanIdFromYearMember(yearInt, cleanMemberId),
+        ownerId: user.uid,
+        year: yearInt,
+        memberId: cleanMemberId,
+        memberName: clampStr(item.memberName || 'Personal', 80),
+        sourceFileName,
+        updatedAt,
+        days: mergedDays,
+      };
+    });
+
+    const savedIds = new Set(recordsToSave.map(r => r.id));
+    const toDeleteIds = params.replaceYear
+      ? existingPlansForYear.filter(p => !savedIds.has(p.id)).map(p => p.id)
+      : [];
+
+    if (user.isLocalDemo) {
+      const storeWs = localStoreRef.current.workspaces[teamId];
+      if (!storeWs) return;
+      const kept = (storeWs.vacationPlans || []).filter(
+        p => Number(p.year) !== yearInt || (!params.replaceYear && !savedIds.has(p.id))
+      );
+      storeWs.vacationPlans = [...kept, ...recordsToSave];
+      syncLocalDemoToReact(weekId, monthRows);
+    } else {
+      const colPath = teamSubColPath(user.uid, teamId, 'annualVacationPlans');
+      try {
+        const batch = writeBatch(db);
+        toDeleteIds.forEach(pId => {
+          batch.delete(teamSubDoc(user.uid, teamId, 'annualVacationPlans', pId));
+        });
+        recordsToSave.forEach(rec => {
+          batch.set(teamSubDoc(user.uid, teamId, 'annualVacationPlans', rec.id), rec, { merge: true });
+        });
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, colPath);
+      }
+    }
+
+    if (params.applyToSchedules) {
+      await applyVacationDaysToExistingSchedules(
+        teamId,
+        recordsToSave.map(r => ({ memberId: r.memberId, memberName: r.memberName, days: r.days }))
+      );
+    }
+  };
+
+  const updateMemberPlanDays = async (
+    teamId: string,
+    params: {
+      year: number;
+      member: TeamMember;
+      days: Record<string, string>;
+      sourceFileName?: string;
+      applyToSchedules?: boolean;
+    }
+  ) => {
+    if (!user) return;
+    const yearInt = Math.max(2020, Math.min(2100, Math.trunc(Number(params.year || vacationsYear))));
+    const cleanMemberId = sanitizeId(params.member.id);
+    const planId = vacationPlanIdFromYearMember(yearInt, cleanMemberId);
+
+    const cleanDays: Record<string, string> = {};
+    Object.entries(params.days).forEach(([iso, shiftId]) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(iso) && Number(iso.slice(0, 4)) === yearInt && Object.keys(cleanDays).length < 366) {
+        cleanDays[iso] = sanitizeId(shiftId);
+      }
+    });
+
+    const record: AnnualVacationPlan = {
+      id: planId,
+      ownerId: user.uid,
+      year: yearInt,
+      memberId: cleanMemberId,
+      memberName: clampStr(params.member.name, 80),
+      sourceFileName: clampStr(params.sourceFileName || 'Edición manual', 160),
+      updatedAt: new Date().toISOString().slice(0, 19),
+      days: cleanDays,
+    };
+
+    if (user.isLocalDemo) {
+      const storeWs = localStoreRef.current.workspaces[teamId];
+      if (!storeWs) return;
+      if (!storeWs.vacationPlans) storeWs.vacationPlans = [];
+      const idx = storeWs.vacationPlans.findIndex(p => p.id === planId);
+      if (idx >= 0) storeWs.vacationPlans[idx] = record;
+      else storeWs.vacationPlans.push(record);
+      syncLocalDemoToReact(weekId, monthRows);
+    } else {
+      const docPath = `${teamSubColPath(user.uid, teamId, 'annualVacationPlans')}/${planId}`;
+      try {
+        await setDoc(teamSubDoc(user.uid, teamId, 'annualVacationPlans', planId), record, { merge: true });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, docPath);
+      }
+    }
+
+    if (params.applyToSchedules && Object.keys(cleanDays).length > 0) {
+      await applyVacationDaysToExistingSchedules(teamId, [
+        { memberId: cleanMemberId, memberName: params.member.name, days: cleanDays },
+      ]);
+    }
+  };
+
+  const clearYearVacationPlans = async (teamId: string, targetYear: number) => {
+    if (!user) return;
+    const ws = workspaces[teamId];
+    if (!ws) return;
+    const plansForYear = (ws.vacationPlans || []).filter(p => Number(p.year) === targetYear);
+    if (plansForYear.length === 0) return;
+
+    if (user.isLocalDemo) {
+      const storeWs = localStoreRef.current.workspaces[teamId];
+      if (!storeWs) return;
+      storeWs.vacationPlans = (storeWs.vacationPlans || []).filter(p => Number(p.year) !== targetYear);
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const colPath = teamSubColPath(user.uid, teamId, 'annualVacationPlans');
+    try {
+      const batch = writeBatch(db);
+      plansForYear.forEach(p => {
+        batch.delete(teamSubDoc(user.uid, teamId, 'annualVacationPlans', p.id));
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, colPath);
+    }
+  };
+
+  const enableTardeNightHours = async (teamId: string) => {
+    if (!user) return;
+    const ws = workspaces[teamId];
+    if (!ws) return;
+    const targets = ws.shiftTypes.filter(isTardeShiftMissingNight);
+    if (targets.length === 0) return;
+
+    if (user.isLocalDemo) {
+      const list = localStoreRef.current.workspaces[teamId].shiftTypes;
+      targets.forEach(t => {
+        const nh = computeNightOverlapHours(t.startTime, t.endTime, '22:00', '06:00');
+        const idx = list.findIndex(s => s.id === t.id);
+        if (idx >= 0) {
+          list[idx] = {
+            ...list[idx],
+            hasNightHours: true,
+            nightStartTime: '22:00',
+            nightEndTime: '06:00',
+            nightHours: nh,
+          };
+        }
+      });
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const colPath = teamSubColPath(user.uid, teamId, 'shiftTypes');
+    try {
+      const batch = writeBatch(db);
+      targets.forEach(t => {
+        const nh = computeNightOverlapHours(t.startTime, t.endTime, '22:00', '06:00');
+        batch.set(
+          teamSubDoc(user.uid, teamId, 'shiftTypes', t.id),
+          {
+            hasNightHours: true,
+            nightStartTime: '22:00',
+            nightEndTime: '06:00',
+            nightHours: nh,
+          },
+          { merge: true }
+        );
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, colPath);
+    }
+  };
+
+  const loadSsttShifts = async (teamId: string) => {
+    if (!user) return;
+    if (user.isLocalDemo) {
+      const wsLocal = localStoreRef.current.workspaces[teamId];
+      if (!wsLocal) return;
+      const byId = new Map(wsLocal.shiftTypes.filter(s => s.id !== 'turno_m83').map(s => [s.id, s]));
+      SSTT_SHIFTS.forEach(sh => {
+        byId.set(sh.id, { ...sh, ownerId: user.uid });
+      });
+      wsLocal.shiftTypes = Array.from(byId.values());
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const colPath = teamSubColPath(user.uid, teamId, 'shiftTypes');
+    try {
+      const batch = writeBatch(db);
+      SSTT_SHIFTS.forEach(sh => {
+        batch.set(teamSubDoc(user.uid, teamId, 'shiftTypes', sh.id), {
+          ...sh,
+          ownerId: user.uid,
+        });
+      });
+      batch.delete(teamSubDoc(user.uid, teamId, 'shiftTypes', 'turno_m83'));
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, colPath);
+    }
+  };
+
+  const loadSsttTemplate = async (teamId: string): Promise<Map<string, TeamMember>> => {
+    const memberByPresetId = new Map<string, TeamMember>();
+    if (!user) return memberByPresetId;
+    await loadSsttShifts(teamId);
+
+    const existingMembers = workspaces[teamId]?.teamMembers || [];
+    const normName = (n: string) =>
+      n.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    const existingByName = new Map(existingMembers.map(m => [normName(m.name), m]));
+    const existingById = new Map(existingMembers.map(m => [m.id, m]));
+
+    const removedMemberIds = existingMembers
+      .filter(m => m.id === 'sstt_11' || normName(m.name).includes('mariano molina'))
+      .map(m => m.id);
+    if (!removedMemberIds.includes('sstt_11')) {
+      removedMemberIds.push('sstt_11');
+    }
+
+    const prepared: TeamMember[] = SSTT_MEMBERS.map(preset => {
+      const pNorm = normName(preset.name);
+      const pTokens = pNorm.split(/\s+/).filter(t => t.length >= 4);
+      const match =
+        existingById.get(preset.id) ||
+        existingByName.get(pNorm) ||
+        existingMembers.find(m => {
+          const mNorm = normName(m.name);
+          return pTokens.some(t => mNorm.includes(t) && (t !== 'miguel' && t !== 'angel' && t !== 'jose' && t !== 'carlos' && t !== 'julio'));
+        });
+      const resolved: TeamMember = {
+        ...preset,
+        id: match ? match.id : preset.id,
+        ownerId: user.uid,
+        unavailableDays: match?.unavailableDays?.length ? match.unavailableDays : preset.unavailableDays,
+        notes: match?.notes || preset.notes,
+      };
+      memberByPresetId.set(preset.id, resolved);
+      return resolved;
+    });
+
+    if (user.isLocalDemo) {
+      const wsLocal = localStoreRef.current.workspaces[teamId];
+      if (!wsLocal) return memberByPresetId;
+      const removedSet = new Set(removedMemberIds);
+      const byId = new Map(wsLocal.teamMembers.filter(m => !removedSet.has(m.id)).map(m => [m.id, m]));
+      prepared.forEach(m => byId.set(m.id, m));
+      wsLocal.teamMembers = Array.from(byId.values());
+      syncLocalDemoToReact(weekId, monthRows);
+      return memberByPresetId;
+    }
+
+    const colPath = teamSubColPath(user.uid, teamId, 'teamMembers');
+    try {
+      const batch = writeBatch(db);
+      prepared.forEach(m => {
+        batch.set(teamSubDoc(user.uid, teamId, 'teamMembers', m.id), m, { merge: true });
+      });
+      removedMemberIds.forEach(rmId => {
+        batch.delete(teamSubDoc(user.uid, teamId, 'teamMembers', rmId));
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, colPath);
+    }
+    return memberByPresetId;
+  };
+
+  const loadJanuary2027Preset = async (teamId: string) => {
+    if (!user) return;
+    const memberByPresetId = await loadSsttTemplate(teamId);
+    const { entriesByWeekId, janDayIndicesByWeekId } = buildJanuary2027Entries(user.uid, memberByPresetId);
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      if (!store.entriesByTeamWeek[teamId]) store.entriesByTeamWeek[teamId] = {};
+      JANUARY_2027_WEEKS.forEach(w => {
+        const wId = weekIdFromMonday(w.weekStart);
+        const janDays = new Set(janDayIndicesByWeekId[wId] || []);
+        const prevList = store.entriesByTeamWeek[teamId][wId] || [];
+        const kept = prevList.filter(e => !janDays.has(e.dayIndex));
+        store.entriesByTeamWeek[teamId][wId] = [...kept, ...(entriesByWeekId[wId] || [])];
+      });
+      for (const w of JANUARY_2027_WEEKS) {
+        await ensureScheduleDoc(teamId, w.weekStart, w.label, {
+          summary: 'Cuadrante oficial Enero 2027 · Hotel Hacienda del Mar Meliá Collection',
+        });
+      }
+      setMonthCursor({ year: 2027, month: 0 });
+      setWeekStart('2027-01-04');
+      syncLocalDemoToReact('sem_2027_01_04', getWeeksInMonth(2027, 0));
+      return;
+    }
+
+    for (const w of JANUARY_2027_WEEKS) {
+      const wId = weekIdFromMonday(w.weekStart);
+      await ensureScheduleDoc(teamId, w.weekStart, w.label, {
+        summary: 'Cuadrante oficial Enero 2027 · Hotel Hacienda del Mar Meliá Collection',
+      });
+      const janDays = new Set(janDayIndicesByWeekId[wId] || []);
+      const colPath = entriesColPath(user.uid, teamId, wId);
+      try {
+        const existingSnap = await getDocs(
+          query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500))
+        );
+        const batch = writeBatch(db);
+        existingSnap.docs.forEach(d => {
+          const data = d.data() as ScheduleEntry;
+          if (janDays.has(Number(data.dayIndex))) {
+            batch.delete(d.ref);
+          }
+        });
+        (entriesByWeekId[wId] || []).forEach(entry => {
+          batch.set(entryDoc(user.uid, teamId, wId, entry.id), entry);
+        });
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, colPath);
+      }
+    }
+
+    setMonthCursor({ year: 2027, month: 0 });
+    setWeekStart('2027-01-04');
+  };
+
+  const deleteMember = async (teamId: string, memberId: string) => {
+    if (!user) return;
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      store.workspaces[teamId].teamMembers = store.workspaces[teamId].teamMembers.filter(
+        m => m.id !== memberId
+      );
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+    const docPath = `${teamSubColPath(user.uid, teamId, 'teamMembers')}/${sanitizeId(memberId)}`;
+    try {
+      await deleteDoc(teamSubDoc(user.uid, teamId, 'teamMembers', memberId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, docPath);
+    }
+  };
+
+  const quickAddMember = async (teamId: string, name: string, role: string) => {
+    await saveMember(teamId, {
+      name,
+      role,
+      allowedShiftIds: [],
+      preferredShiftIds: [],
+      unavailableDays: [],
+      maxWeeklyShifts: 5,
+      notes: '',
+      active: true,
+    });
+  };
+
+  const createShift = async (
+    teamId: string,
+    data: Omit<ShiftType, 'id' | 'sortOrder' | 'active'>
+  ) => {
+    if (!user) return;
+    const ws = workspaces[teamId];
+    const isAbs = isAbsenceShift({
+      ...data,
+      id: '',
+      sortOrder: 0,
+      active: true,
+    });
+    const prefix = isAbs ? 'estado_' : 'turno_';
+    const id = sanitizeId(`${prefix}${data.code}_${Date.now().toString(36)}`);
+    const maxSort = (ws?.shiftTypes || []).reduce((acc, s) => Math.max(acc, s.sortOrder || 0), 0);
+    const record: ShiftType = {
+      id,
+      ownerId: user.uid,
+      name: clampStr(data.name, 60),
+      code: clampStr(data.code, 10).toUpperCase(),
+      startTime: clampStr(data.startTime, 5),
+      endTime: clampStr(data.endTime, 5),
+      color: clampStr(data.color, 16),
+      minStaff: Math.max(0, Math.min(100, Number(data.minStaff || 0))),
+      maxStaff: Math.max(1, Math.min(100, Number(data.maxStaff || 1))),
+      sortOrder: maxSort + 1,
+      active: true,
+      ...buildNightFields(data),
+    };
+
+    if (user.isLocalDemo) {
+      localStoreRef.current.workspaces[teamId].shiftTypes.push(record);
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+    const docPath = `${teamSubColPath(user.uid, teamId, 'shiftTypes')}/${id}`;
+    try {
+      await setDoc(teamSubDoc(user.uid, teamId, 'shiftTypes', id), record, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, docPath);
+    }
+  };
+
+  const updateShift = async (teamId: string, shiftId: string, patch: Partial<ShiftType>) => {
+    if (!user) return;
+    if (user.isLocalDemo) {
+      const list = localStoreRef.current.workspaces[teamId].shiftTypes;
+      const idx = list.findIndex(s => s.id === shiftId);
+      if (idx >= 0) list[idx] = { ...list[idx], ...patch };
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+    const docPath = `${teamSubColPath(user.uid, teamId, 'shiftTypes')}/${sanitizeId(shiftId)}`;
+    try {
+      await setDoc(teamSubDoc(user.uid, teamId, 'shiftTypes', shiftId), patch, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, docPath);
+    }
+  };
+
+  const deleteShift = async (teamId: string, shiftId: string) => {
+    if (!user) return;
+    if (user.isLocalDemo) {
+      localStoreRef.current.workspaces[teamId].shiftTypes = localStoreRef.current.workspaces[
+        teamId
+      ].shiftTypes.filter(s => s.id !== shiftId);
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+    const docPath = `${teamSubColPath(user.uid, teamId, 'shiftTypes')}/${sanitizeId(shiftId)}`;
+    try {
+      await deleteDoc(teamSubDoc(user.uid, teamId, 'shiftTypes', shiftId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, docPath);
+    }
+  };
+
+  const quickAddShift = async (
+    teamId: string,
+    params: { name: string; code: string; color: string; isAbsence: boolean; hasNightHours: boolean }
+  ) => {
+    await createShift(teamId, {
+      name: params.name,
+      code: params.code.toUpperCase().slice(0, 8),
+      startTime: params.isAbsence ? '00:00' : params.hasNightHours ? '22:00' : '09:00',
+      endTime: params.isAbsence ? '00:00' : params.hasNightHours ? '06:00' : '17:00',
+      color: params.color,
+      minStaff: params.isAbsence ? 0 : 1,
+      maxStaff: params.isAbsence ? 50 : 4,
+      hasNightHours: !params.isAbsence && params.hasNightHours,
+      nightStartTime: !params.isAbsence && params.hasNightHours ? '22:00' : '00:00',
+      nightEndTime: !params.isAbsence && params.hasNightHours ? '06:00' : '00:00',
+      nightHours: !params.isAbsence && params.hasNightHours ? 8 : 0,
+    });
+  };
+
+  const createTeam = async (name: string) => {
+    if (!user) return;
+    const id = sanitizeId(`eq_${Date.now().toString(36)}`);
+    const newTeam: Team = {
+      id,
+      ownerId: user.uid,
+      name: clampStr(name, 80),
+      description: '',
+      isDefault: false,
+    };
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      store.teams.push(newTeam);
+      store.workspaces[id] = {
+        shiftTypes: DEFAULT_SHIFTS.map(s => ({ ...s })),
+        teamMembers: [],
+        schedules: [],
+        entries: [],
+        ledgers: [],
+      };
+      store.entriesByTeamWeek[id] = {};
+      syncLocalDemoToReact(weekId, monthRows);
+      setActiveTeamId(id);
+      return;
+    }
+
+    const teamPath = `users/${user.uid}/teams/${id}`;
+    try {
+      await setDoc(doc(db, 'users', user.uid, 'teams', id), newTeam, { merge: true });
+      const batch = writeBatch(db);
+      DEFAULT_SHIFTS.forEach(sh => {
+        batch.set(teamSubDoc(user.uid, id, 'shiftTypes', sh.id), { ...sh, ownerId: user.uid });
+      });
+      await batch.commit();
+      setActiveTeamId(id);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, teamPath);
+    }
+  };
+
+  const renameTeam = async (teamId: string, name: string) => {
+    if (!user) return;
+    if (user.isLocalDemo) {
+      const t = localStoreRef.current.teams.find(x => x.id === teamId);
+      if (t) t.name = clampStr(name, 80);
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+    const teamPath = `users/${user.uid}/teams/${sanitizeId(teamId)}`;
+    try {
+      await setDoc(doc(db, 'users', user.uid, 'teams', teamId), { name: clampStr(name, 80) }, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, teamPath);
+    }
+  };
+
+  const openStatsModal = async (
+    teamId: string,
+    memberId?: string,
+    period: StatsPeriod = scope === 'mes' ? 'mes' : 'semana'
+  ) => {
+    const ws = workspaces[teamId];
+    const sorted = sortTeamMembers(ws?.teamMembers || []);
+    const targetMemberId = memberId || sorted[0]?.id || '';
+    setStatsModal({ teamId, memberId: targetMemberId, period, loading: period === 'todo' });
+
+    if (period === 'todo') {
+      await loadAllHistoryForStats(teamId);
+    }
+  };
+
+  const loadAllHistoryForStats = async (teamId: string) => {
+    if (!user) return;
+    if (user.isLocalDemo) {
+      const teamWeeks = localStoreRef.current.entriesByTeamWeek[teamId] || {};
+      const combined = Object.values(teamWeeks).flat();
+      setAllStatsEntries(combined);
+      setStatsModal(prev => (prev ? { ...prev, loading: false } : prev));
+      return;
+    }
+
+    try {
+      const schedules = workspaces[teamId]?.schedules || [];
+      const weekIds = Array.from(new Set([weekId, ...schedules.map(s => s.id)]));
+      const snaps = await Promise.all(
+        weekIds.map(wId =>
+          getDocs(query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500)))
+        )
+      );
+      const combined: ScheduleEntry[] = [];
+      snaps.forEach(snap => {
+        snap.docs.forEach(d => {
+          combined.push({ id: d.id, ...(d.data() as Omit<ScheduleEntry, 'id'>) });
+        });
+      });
+      setAllStatsEntries(combined);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, entriesColPath(user.uid, teamId, weekId));
+    } finally {
+      setStatsModal(prev => (prev ? { ...prev, loading: false } : prev));
+    }
+  };
+
+  const openClearModal = async (teamId: string, targetScope: ScheduleScope) => {
+    setClearModal({
+      teamId,
+      scope: targetScope,
+      entryCount: 0,
+      loadingCount: true,
+      clearing: false,
+      confirmed: false,
+      errorMsg: null,
+    });
+
+    if (!user) return;
+    if (user.isLocalDemo) {
+      const teamWeeks = localStoreRef.current.entriesByTeamWeek[teamId] || {};
+      const count =
+        targetScope === 'semana'
+          ? (teamWeeks[weekId] || []).length
+          : monthRows.reduce((acc, r) => acc + (teamWeeks[r.weekId] || []).length, 0);
+      setClearModal(prev => (prev ? { ...prev, entryCount: count, loadingCount: false } : prev));
+      return;
+    }
+
+    try {
+      const targetWeeks = targetScope === 'semana' ? [weekId] : monthRows.map(r => r.weekId);
+      const snaps = await Promise.all(
+        targetWeeks.map(wId =>
+          getDocs(query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500)))
+        )
+      );
+      const count = snaps.reduce((acc, s) => acc + s.size, 0);
+      setClearModal(prev => (prev ? { ...prev, entryCount: count, loadingCount: false } : prev));
+    } catch (err) {
+      setClearModal(prev =>
+        prev ? { ...prev, loadingCount: false, errorMsg: (err as Error).message } : prev
+      );
+    }
+  };
+
+  const confirmClearModal = async () => {
+    if (!user || !clearModal) return;
+    const { teamId, scope: targetScope } = clearModal;
+    setClearModal(prev => (prev ? { ...prev, clearing: true, errorMsg: null } : prev));
+
+    try {
+      const targetWeeks = targetScope === 'semana' ? [weekId] : monthRows.map(r => r.weekId);
+      if (user.isLocalDemo) {
+        const teamWeeks = localStoreRef.current.entriesByTeamWeek[teamId] || {};
+        targetWeeks.forEach(wId => {
+          teamWeeks[wId] = [];
+        });
+        syncLocalDemoToReact(weekId, monthRows);
+        setClearModal(null);
+        return;
+      }
+
+      for (const wId of targetWeeks) {
+        const snap = await getDocs(
+          query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500))
+        );
+        if (!snap.empty) {
+          const batch = writeBatch(db);
+          snap.docs.forEach(d => batch.delete(d.ref));
+          await batch.commit();
+        }
+      }
+      setClearModal(null);
+    } catch (err) {
+      setClearModal(prev =>
+        prev ? { ...prev, clearing: false, errorMsg: (err as Error).message } : prev
+      );
+    }
+  };
+
+  const buildPreviousWeeksContext = async (
+    teamId: string,
+    targetWeekStart: string
+  ): Promise<PreviousWeekContext[]> => {
+    const ws = workspaces[teamId];
+    if (!ws) return [];
+    const baseShifts = ws.shiftTypes;
+    const prevMon = [
+      addDays(targetWeekStart, -21),
+      addDays(targetWeekStart, -14),
+      addDays(targetWeekStart, -7),
+    ];
+    const results: PreviousWeekContext[] = [];
+
+    for (const pStart of prevMon) {
+      const pId = weekIdFromMonday(pStart);
+      let rawEntries: ScheduleEntry[] = [];
+      if (user?.isLocalDemo) {
+        rawEntries = localStoreRef.current.entriesByTeamWeek[teamId]?.[pId] || [];
+      } else if (user) {
+        try {
+          const snap = await getDocs(
+            query(entriesCol(user.uid, teamId, pId), where('ownerId', '==', user.uid), limit(500))
+          );
+          rawEntries = snap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<ScheduleEntry, 'id'>) }));
+        } catch {
+          rawEntries = [];
+        }
+      }
+      if (rawEntries.length > 0) {
+        const sched = ws.schedules.find(s => s.id === pId);
+        results.push({
+          weekStart: pStart,
+          label: formatWeekLabel(pStart),
+          instructions: sched?.instructions || '',
+          entries: rawEntries.map(e => {
+            const sh = baseShifts.find(s => s.id === e.shiftTypeId);
+            return {
+              dayIndex: e.dayIndex,
+              dayKey: DAYS[e.dayIndex]?.key || 'lun',
+              shiftTypeId: e.shiftTypeId,
+              shiftName: sh?.name || e.shiftTypeId,
+              memberId: e.memberId,
+              memberName: e.memberName,
+            };
+          }),
+        });
+      }
+    }
+    return results;
+  };
+
+  const handleAskCriteria = async (teamId: string) => {
+    const ws = workspaces[teamId];
+    const ai = getAiState(teamId);
+    if (!ws) return;
+    updateAiState(teamId, { loadingMode: 'criteria', errorMsg: null });
+    try {
+      const previousWeeks = await buildPreviousWeeksContext(teamId, weekStart);
+      const data = (await callScheduleApi({
+        mode: 'ask_criteria',
+        weekStart,
+        weekLabel,
+        shiftTypes: ws.shiftTypes,
+        teamMembers: sortTeamMembers(ws.teamMembers),
+        instructions: ai.instructions,
+        rotationOptions: ai.rotationOptions,
+        chatHistory: ai.chatHistory,
+        previousWeeks,
+      })) as { summary?: string; questions?: AiQuestion[] };
+
+      updateAiState(teamId, {
+        loadingMode: null,
+        questions: Array.isArray(data.questions) ? data.questions : [],
+        chatHistory: data.summary
+          ? [...ai.chatHistory, { role: 'assistant', text: data.summary }]
+          : ai.chatHistory,
+      });
+    } catch (err) {
+      updateAiState(teamId, { loadingMode: null, errorMsg: (err as Error).message });
+    }
+  };
+
+  const handleSendChat = async (teamId: string) => {
+    const ws = workspaces[teamId];
+    const ai = getAiState(teamId);
+    const msgText = ai.chatInput.trim();
+    if (!ws || !msgText) return;
+
+    const nextHistory = [...ai.chatHistory, { role: 'user' as const, text: msgText }];
+    updateAiState(teamId, {
+      loadingMode: 'chat',
+      chatInput: '',
+      chatHistory: nextHistory,
+      errorMsg: null,
+    });
+
+    try {
+      const previousWeeks = await buildPreviousWeeksContext(teamId, weekStart);
+      const data = (await callScheduleApi({
+        mode: 'chat',
+        weekStart,
+        weekLabel,
+        shiftTypes: ws.shiftTypes,
+        teamMembers: sortTeamMembers(ws.teamMembers),
+        instructions: ai.instructions,
+        rotationOptions: ai.rotationOptions,
+        chatHistory: nextHistory,
+        previousWeeks,
+      })) as { reply?: string; refinedCriteria?: string };
+
+      updateAiState(teamId, {
+        loadingMode: null,
+        instructions: data.refinedCriteria ? data.refinedCriteria : ai.instructions,
+        chatHistory: data.reply
+          ? [...nextHistory, { role: 'assistant', text: data.reply }]
+          : nextHistory,
+      });
+    } catch (err) {
+      updateAiState(teamId, { loadingMode: null, errorMsg: (err as Error).message });
+    }
+  };
+
+  const handleGenerateSchedule = async (
+    teamId: string,
+    totalWeeks: number,
+    useLocalRulesOnly: boolean
+  ) => {
+    if (!user) return;
+    const ws = workspaces[teamId];
+    const ai = getAiState(teamId);
+    if (!ws) return;
+
+    updateAiState(teamId, {
+      loadingMode: 'generate',
+      generateProgress: totalWeeks > 1 ? `Generando semana 1 de ${totalWeeks}...` : 'Generando cuadrante...',
+      errorMsg: null,
+      warnings: [],
+      multiWeekResultMsg: null,
+    });
+
+    try {
+      const answeredCriteria = ai.questions
+        .map(q => ({ question: q.question, answer: (ai.answers[q.id] || '').trim() }))
+        .filter(x => x.answer.length > 0);
+
+      let rollingPrevWeeks = await buildPreviousWeeksContext(teamId, weekStart);
+      const allWarnings: string[] = [];
+      let totalAnnualVacDaysUsed = 0;
+
+      for (let wIdx = 0; wIdx < totalWeeks; wIdx++) {
+        const targetStart = addDays(weekStart, wIdx * 7);
+        const targetLabel = formatWeekLabel(targetStart);
+        const targetWeekId = weekIdFromMonday(targetStart);
+
+        if (totalWeeks > 1) {
+          updateAiState(teamId, {
+            generateProgress: `Generando semana ${wIdx + 1} de ${totalWeeks} (${targetLabel})...`,
+          });
+        }
+
+        const weekLockedAbsences = buildWeekLockedAbsencesFromPlans(ws, targetStart);
+        totalAnnualVacDaysUsed += weekLockedAbsences.length;
+
+        const vacSummaryByMember = new Map<string, string[]>();
+        weekLockedAbsences.forEach(la => {
+          if (!vacSummaryByMember.has(la.memberName)) vacSummaryByMember.set(la.memberName, []);
+          vacSummaryByMember.get(la.memberName)!.push(`${DAYS[la.dayIndex]?.short || ''}:${la.shiftCode}`);
+        });
+        const vacContextLine =
+          vacSummaryByMember.size > 0
+            ? `Vacaciones/ausencias del plan anual en esta semana (respetar obligatoriamente): ${Array.from(
+                vacSummaryByMember.entries()
+              )
+                .map(([name, list]) => `${name} (${list.join(', ')})`)
+                .join('; ')}.`
+            : '';
+        const effectiveInstructions = vacContextLine
+          ? clampStr(`${ai.instructions ? `${ai.instructions.trim()}\n` : ''}${vacContextLine}`, 1000)
+          : ai.instructions;
+
+        const data = (await callScheduleApi(
+          {
+            mode: 'generate',
+            weekStart: targetStart,
+            weekLabel: targetLabel,
+            shiftTypes: ws.shiftTypes,
+            teamMembers: sortTeamMembers(ws.teamMembers),
+            instructions: effectiveInstructions,
+            rotationOptions: ai.rotationOptions,
+            answeredCriteria,
+            chatHistory: ai.chatHistory,
+            previousWeeks: rollingPrevWeeks.slice(-3),
+            lockedAbsences: weekLockedAbsences,
+            rotationStep: wIdx,
+            totalWeeksToGenerate: totalWeeks,
+          },
+          useLocalRulesOnly
+        )) as {
+          summary?: string;
+          warnings?: string[];
+          assignments?: Array<{
+            dayIndex: number;
+            shiftTypeId: string;
+            memberId: string;
+            memberName: string;
+            note?: string;
+          }>;
+        };
+
+        const rawAssignments = Array.isArray(data.assignments) ? data.assignments : [];
+        const lockedByCell = new Map<string, LockedAbsenceInput>();
+        weekLockedAbsences.forEach(la => lockedByCell.set(`${la.memberId}::${la.dayIndex}`, la));
+
+        const assignments = rawAssignments.filter(a => !lockedByCell.has(`${a.memberId}::${a.dayIndex}`));
+        weekLockedAbsences.forEach(la => {
+          assignments.push({
+            dayIndex: la.dayIndex,
+            shiftTypeId: la.shiftTypeId,
+            memberId: la.memberId,
+            memberName: la.memberName,
+            note: '',
+          });
+        });
+
+        if (Array.isArray(data.warnings)) {
+          data.warnings.forEach(w => {
+            allWarnings.push(totalWeeks > 1 ? `[${targetLabel}] ${w}` : w);
+          });
+        }
+
+        if (user.isLocalDemo) {
+          const store = localStoreRef.current;
+          if (!store.entriesByTeamWeek[teamId]) store.entriesByTeamWeek[teamId] = {};
+          store.entriesByTeamWeek[teamId][targetWeekId] = assignments.map(a => ({
+            id: sanitizeId(`${a.memberId}__d${a.dayIndex}__${a.shiftTypeId}`),
+            ownerId: user.uid,
+            weekId: targetWeekId,
+            dayIndex: a.dayIndex,
+            shiftTypeId: a.shiftTypeId,
+            memberId: a.memberId,
+            memberName: clampStr(a.memberName, 80),
+            note: clampStr(a.note || '', 300),
+          }));
+          await ensureScheduleDoc(teamId, targetStart, targetLabel, {
+            instructions: ai.instructions,
+            summary: data.summary || '',
+          });
+        } else {
+          await ensureScheduleDoc(teamId, targetStart, targetLabel, {
+            instructions: ai.instructions,
+            summary: data.summary || '',
+          });
+          const colPath = entriesColPath(user.uid, teamId, targetWeekId);
+          try {
+            const existingSnap = await getDocs(
+              query(entriesCol(user.uid, teamId, targetWeekId), where('ownerId', '==', user.uid), limit(500))
+            );
+            const batch = writeBatch(db);
+            existingSnap.docs.forEach(d => batch.delete(d.ref));
+            assignments.forEach(a => {
+              const eId = sanitizeId(`${a.memberId}__d${a.dayIndex}__${a.shiftTypeId}`);
+              batch.set(entryDoc(user.uid, teamId, targetWeekId, eId), {
+                id: eId,
+                ownerId: user.uid,
+                weekId: targetWeekId,
+                dayIndex: a.dayIndex,
+                shiftTypeId: sanitizeId(a.shiftTypeId),
+                memberId: sanitizeId(a.memberId),
+                memberName: clampStr(a.memberName, 80),
+                note: clampStr(a.note || '', 300),
+              });
+            });
+            await batch.commit();
+          } catch (err) {
+            handleFirestoreError(err, OperationType.WRITE, colPath);
+          }
+        }
+
+        rollingPrevWeeks = [
+          ...rollingPrevWeeks,
+          {
+            weekStart: targetStart,
+            label: targetLabel,
+            instructions: effectiveInstructions,
+            entries: assignments.map(a => {
+              const sh = ws.shiftTypes.find(s => s.id === a.shiftTypeId);
+              return {
+                dayIndex: a.dayIndex,
+                dayKey: DAYS[a.dayIndex]?.key || 'lun',
+                shiftTypeId: a.shiftTypeId,
+                shiftName: sh?.name || a.shiftTypeId,
+                memberId: a.memberId,
+                memberName: a.memberName,
+              };
+            }),
+          },
+        ];
+      }
+
+      const vacSuffix =
+        totalAnnualVacDaysUsed > 0
+          ? ` Se han respetado ${totalAnnualVacDaysUsed} día(s) de vacaciones/ausencias del plan anual.`
+          : '';
+
+      updateAiState(teamId, {
+        loadingMode: null,
+        generateProgress: null,
+        warnings: allWarnings.slice(0, 12),
+        multiWeekResultMsg:
+          totalWeeks > 1
+            ? `Cuadrante generado correctamente para ${totalWeeks} semanas consecutivas (${
+                useLocalRulesOnly ? 'reglas locales' : 'IA'
+              }).${vacSuffix}`
+            : totalAnnualVacDaysUsed > 0
+            ? `Cuadrante generado respetando ${totalAnnualVacDaysUsed} día(s) de vacaciones/ausencias del plan anual.`
+            : null,
+      });
+    } catch (err) {
+      updateAiState(teamId, {
+        loadingMode: null,
+        generateProgress: null,
+        errorMsg: (err as Error).message,
+      });
+    }
+  };
+
+  const readTeamWeeksEntries = useCallback(
+    async (teamId: string, weekIds: string[]): Promise<Record<string, ScheduleEntry[]>> => {
+      const result: Record<string, ScheduleEntry[]> = {};
+      if (!user) return result;
+      if (user.isLocalDemo) {
+        const teamWeeks = localStoreRef.current.entriesByTeamWeek[teamId] || {};
+        weekIds.forEach(wId => {
+          result[wId] = [...(teamWeeks[wId] || [])];
+        });
+        return result;
+      }
+
+      const snaps = await Promise.all(
+        weekIds.map(wId =>
+          getDocs(query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500))).then(
+            snap => ({
+              wId,
+              entries: snap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<ScheduleEntry, 'id'>) })),
+            })
+          )
+        )
+      );
+      snaps.forEach(({ wId, entries }) => {
+        result[wId] = entries;
+      });
+      return result;
+    },
+    [user]
+  );
+
+  const inspectMonthAbsences = useCallback(
+    async (teamId: string, targetYear: number, targetMonth0: number): Promise<MonthInspectResult> => {
+      const ws = workspaces[teamId];
+      if (!ws) return { detectedSummary: [], existingByWeek: {} };
+
+      const rows = getWeeksInMonth(targetYear, targetMonth0);
+      const existingByWeek = await readTeamWeeksEntries(
+        teamId,
+        rows.map(r => r.weekId)
+      );
+
+      const shiftMap = new Map(ws.shiftTypes.map(s => [s.id, s]));
+      const memberMap = new Map(ws.teamMembers.map(m => [m.id, m]));
+      const dayLookup = new Map<string, number>();
+      rows.forEach(r => {
+        r.dates.forEach(d => {
+          if (d.inMonth) dayLookup.set(`${r.weekId}::${d.dayIndex}`, d.dayNumber);
+        });
+      });
+
+      const grouped = new Map<
+        string,
+        {
+          memberId: string;
+          memberName: string;
+          sortOrder: number;
+          shiftTypeId: string;
+          shiftCode: string;
+          shiftName: string;
+          days: number[];
+        }
+      >();
+
+      rows.forEach(r => {
+        (existingByWeek[r.weekId] || []).forEach(e => {
+          const dayNum = dayLookup.get(`${r.weekId}::${e.dayIndex}`);
+          if (dayNum === undefined) return;
+          const sh = shiftMap.get(e.shiftTypeId);
+          if (!sh || !isAbsenceShift(sh)) return;
+          const upper = String(sh.code || '').trim().toUpperCase();
+          if (sh.id === 'estado_libre' || upper === 'D' || upper === 'L') return;
+
+          const mem = memberMap.get(e.memberId);
+          const key = `${e.memberId}::${sh.id}`;
+          if (!grouped.has(key)) {
+            grouped.set(key, {
+              memberId: e.memberId,
+              memberName: mem?.name || e.memberName,
+              sortOrder: mem?.sortOrder ?? 999,
+              shiftTypeId: sh.id,
+              shiftCode: sh.code,
+              shiftName: sh.name,
+              days: [],
+            });
+          }
+          grouped.get(key)!.days.push(dayNum);
+        });
+
+        const inSet = new Set(r.dates.filter(d => d.inMonth).map(d => d.dayIndex));
+        const annualLocked = buildWeekLockedAbsencesFromPlans(ws, r.weekStart, inSet);
+        annualLocked.forEach(la => {
+          const dayNum = dayLookup.get(`${r.weekId}::${la.dayIndex}`);
+          if (dayNum === undefined) return;
+          const mem = memberMap.get(la.memberId);
+          const key = `${la.memberId}::${la.shiftTypeId}`;
+          if (!grouped.has(key)) {
+            grouped.set(key, {
+              memberId: la.memberId,
+              memberName: mem?.name || la.memberName,
+              sortOrder: mem?.sortOrder ?? 999,
+              shiftTypeId: la.shiftTypeId,
+              shiftCode: la.shiftCode,
+              shiftName: la.shiftName,
+              days: [],
+            });
+          }
+          grouped.get(key)!.days.push(dayNum);
+        });
+      });
+
+      const detectedSummary: MonthPlanDetectedAbsence[] = Array.from(grouped.values())
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.shiftCode.localeCompare(b.shiftCode, 'es'))
+        .map(g => ({
+          memberId: g.memberId,
+          memberName: g.memberName,
+          shiftTypeId: g.shiftTypeId,
+          shiftCode: g.shiftCode,
+          shiftName: g.shiftName,
+          daysText: formatDayNumbersCompact(g.days),
+          daysCount: Array.from(new Set(g.days)).length,
+        }));
+
+      return { detectedSummary, existingByWeek };
+    },
+    [workspaces, readTeamWeeksEntries]
+  );
+
+  const handleInspectModalMonth = useCallback(
+    (targetYear: number, targetMonth0: number) => {
+      if (!monthPlanModalTeamId) {
+        return Promise.resolve({ detectedSummary: [], existingByWeek: {} });
+      }
+      return inspectMonthAbsences(monthPlanModalTeamId, targetYear, targetMonth0);
+    },
+    [monthPlanModalTeamId, inspectMonthAbsences]
+  );
+
+  const saveWeekEntriesBatch = async (
+    teamId: string,
+    targetWeekStart: string,
+    targetWeekLabel: string,
+    finalEntries: ScheduleEntry[],
+    schedPatch: Partial<WeeklySchedule> = {}
+  ) => {
+    if (!user) return;
+    const targetWeekId = weekIdFromMonday(targetWeekStart);
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      if (!store.entriesByTeamWeek[teamId]) store.entriesByTeamWeek[teamId] = {};
+      store.entriesByTeamWeek[teamId][targetWeekId] = finalEntries;
+      await ensureScheduleDoc(teamId, targetWeekStart, targetWeekLabel, schedPatch);
+      return;
+    }
+
+    await ensureScheduleDoc(teamId, targetWeekStart, targetWeekLabel, schedPatch);
+    const colPath = entriesColPath(user.uid, teamId, targetWeekId);
+    try {
+      const existingSnap = await getDocs(
+        query(entriesCol(user.uid, teamId, targetWeekId), where('ownerId', '==', user.uid), limit(500))
+      );
+      const batch = writeBatch(db);
+      existingSnap.docs.forEach(d => batch.delete(d.ref));
+      finalEntries.forEach(entry => {
+        const cleanId = sanitizeId(`${entry.memberId}__d${entry.dayIndex}__${entry.shiftTypeId}`);
+        batch.set(entryDoc(user.uid, teamId, targetWeekId, cleanId), {
+          id: cleanId,
+          ownerId: user.uid,
+          weekId: targetWeekId,
+          dayIndex: entry.dayIndex,
+          shiftTypeId: sanitizeId(entry.shiftTypeId),
+          memberId: sanitizeId(entry.memberId),
+          memberName: clampStr(entry.memberName, 80),
+          note: clampStr(entry.note || '', 300),
+        });
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, colPath);
+    }
+  };
+
+  const executePlanMonth = async (
+    teamId: string,
+    params: {
+      targetYear: number;
+      targetMonth0: number;
+      mode: 'ai' | 'local' | 'copy_prev';
+      instructions: string;
+      onlyEmptyDays: boolean;
+      addedAbsenceRanges: MonthAbsenceRangeInput[];
+      existingByWeek: Record<string, ScheduleEntry[]>;
+      onProgress: (msg: string) => void;
+    }
+  ): Promise<MonthPlanReport> => {
+    if (!user) {
+      throw new Error('Debes iniciar sesión para guardar el cuadrante.');
+    }
+    const ws = workspaces[teamId];
+    if (!ws) {
+      throw new Error('No se encontró la configuración del equipo.');
+    }
+
+    const {
+      targetYear,
+      targetMonth0,
+      mode,
+      instructions,
+      onlyEmptyDays,
+      addedAbsenceRanges,
+      existingByWeek,
+      onProgress,
+    } = params;
+
+    const targetLabel = `${FULL_MONTHS[targetMonth0]} ${targetYear}`;
+    const targetRows = getWeeksInMonth(targetYear, targetMonth0);
+    const sortedMembers = sortTeamMembers(ws.teamMembers);
+    const activeMembers = sortedMembers.filter(m => m.active);
+    const shiftMap = new Map(ws.shiftTypes.map(s => [s.id, s]));
+    const workShifts = ws.shiftTypes.filter(s => s.active && !isAbsenceShift(s));
+    const memberById = new Map(sortedMembers.map(m => [m.id, m]));
+    const ai = getAiState(teamId);
+
+    const inMonthDaysByWeekId = new Map<string, Set<number>>();
+    const dayNumberToCell = new Map<number, { weekId: string; dayIndex: number }>();
+    const cellToDayNumber = new Map<string, number>();
+
+    targetRows.forEach(r => {
+      const set = new Set<number>();
+      r.dates.forEach(d => {
+        if (d.inMonth) {
+          set.add(d.dayIndex);
+          dayNumberToCell.set(d.dayNumber, { weekId: r.weekId, dayIndex: d.dayIndex });
+          cellToDayNumber.set(`${r.weekId}::${d.dayIndex}`, d.dayNumber);
+        }
+      });
+      inMonthDaysByWeekId.set(r.weekId, set);
+    });
+
+    const lockedAbsByWeek = new Map<string, Map<string, LockedAbsenceInput>>();
+    targetRows.forEach(r => {
+      const map = new Map<string, LockedAbsenceInput>();
+      const inSet = inMonthDaysByWeekId.get(r.weekId) || new Set<number>();
+      (existingByWeek[r.weekId] || []).forEach(e => {
+        if (!inSet.has(e.dayIndex)) return;
+        const sh = shiftMap.get(e.shiftTypeId);
+        if (!sh || !isAbsenceShift(sh)) return;
+        const upper = String(sh.code || '').trim().toUpperCase();
+        if (sh.id === 'estado_libre' || upper === 'D' || upper === 'L') return;
+        const mem = memberById.get(e.memberId);
+        map.set(`${e.memberId}::${e.dayIndex}`, {
+          memberId: e.memberId,
+          memberName: mem?.name || e.memberName,
+          dayIndex: e.dayIndex,
+          shiftTypeId: sh.id,
+          shiftCode: sh.code,
+          shiftName: sh.name,
+        });
+      });
+      const annualPlanLocked = buildWeekLockedAbsencesFromPlans(ws, r.weekStart, inSet);
+      annualPlanLocked.forEach(la => {
+        const cellKey = `${la.memberId}::${la.dayIndex}`;
+        if (!map.has(cellKey)) {
+          map.set(cellKey, la);
+        }
+      });
+      lockedAbsByWeek.set(r.weekId, map);
+    });
+
+    addedAbsenceRanges.forEach(rng => {
+      const lo = Math.min(rng.startDay, rng.endDay);
+      const hi = Math.max(rng.startDay, rng.endDay);
+      for (let dayNum = lo; dayNum <= hi; dayNum++) {
+        const cell = dayNumberToCell.get(dayNum);
+        if (!cell) continue;
+        const map = lockedAbsByWeek.get(cell.weekId);
+        if (!map) continue;
+        map.set(`${rng.memberId}::${cell.dayIndex}`, {
+          memberId: rng.memberId,
+          memberName: rng.memberName,
+          dayIndex: cell.dayIndex,
+          shiftTypeId: rng.shiftTypeId,
+          shiftCode: rng.shiftCode,
+          shiftName: rng.shiftName,
+        });
+      }
+    });
+
+    const vacAgg = new Map<
+      string,
+      {
+        memberName: string;
+        sortOrder: number;
+        shiftCode: string;
+        shiftName: string;
+        days: number[];
+      }
+    >();
+
+    lockedAbsByWeek.forEach((weekMap, wId) => {
+      weekMap.forEach(la => {
+        const dNum = cellToDayNumber.get(`${wId}::${la.dayIndex}`);
+        if (dNum === undefined) return;
+        const mem = memberById.get(la.memberId);
+        const key = `${la.memberId}::${la.shiftTypeId}`;
+        if (!vacAgg.has(key)) {
+          vacAgg.set(key, {
+            memberName: mem?.name || la.memberName,
+            sortOrder: mem?.sortOrder ?? 999,
+            shiftCode: la.shiftCode,
+            shiftName: la.shiftName,
+            days: [],
+          });
+        }
+        vacAgg.get(key)!.days.push(dNum);
+      });
+    });
+
+    const vacListSorted = Array.from(vacAgg.values()).sort(
+      (a, b) => a.sortOrder - b.sortOrder || a.shiftCode.localeCompare(b.shiftCode, 'es')
+    );
+
+    const vacationReport = vacListSorted.map(item => {
+      const uniqCount = Array.from(new Set(item.days)).length;
+      const daysTxt = formatDayNumbersCompact(item.days);
+      return `${item.memberName} · ${item.shiftName} (${item.shiftCode}): días ${daysTxt} (${uniqCount} ${
+        uniqCount === 1 ? 'día' : 'días'
+      }) — respetado al planificar.`;
+    });
+
+    const vacContextShort = vacListSorted
+      .map(item => `${item.memberName}: ${item.shiftCode} días ${formatDayNumbersCompact(item.days)}`)
+      .join('; ');
+    const effectiveInstructions = vacContextShort
+      ? clampStr(`${instructions ? `${instructions.trim()}\n` : ''}Ausencias/vacaciones confirmadas en ${targetLabel}: ${vacContextShort}`, 1000)
+      : clampStr(instructions, 1000);
+
+    const allWarnings: string[] = [];
+
+    if (mode === 'copy_prev') {
+      const prevDt = new Date(targetYear, targetMonth0 - 1, 1);
+      const prevLabel = `${FULL_MONTHS[prevDt.getMonth()]} ${prevDt.getFullYear()}`;
+      const prevRows = getWeeksInMonth(prevDt.getFullYear(), prevDt.getMonth());
+      onProgress(`Leyendo cuadrante de ${prevLabel}...`);
+      const prevEntriesByWeek = await readTeamWeeksEntries(
+        teamId,
+        prevRows.map(r => r.weekId)
+      );
+
+      const prevByWeekday: Array<Array<Map<string, ScheduleEntry>>> = [[], [], [], [], [], [], []];
+      let totalPrevInMonth = 0;
+
+      prevRows.forEach(pRow => {
+        const wEntries = prevEntriesByWeek[pRow.weekId] || [];
+        pRow.dates.forEach(d => {
+          if (!d.inMonth) return;
+          const mMap = new Map<string, ScheduleEntry>();
+          wEntries.forEach(e => {
+            if (e.dayIndex === d.dayIndex) {
+              mMap.set(e.memberId, e);
+              totalPrevInMonth += 1;
+            }
+          });
+          prevByWeekday[d.dayIndex].push(mMap);
+        });
+      });
+
+      if (totalPrevInMonth === 0) {
+        throw new Error(`El mes anterior (${prevLabel}) no tiene turnos guardados para copiar.`);
+      }
+
+      const targetOcc = [0, 0, 0, 0, 0, 0, 0];
+
+      for (let wIdx = 0; wIdx < targetRows.length; wIdx++) {
+        const row = targetRows[wIdx];
+        onProgress(`Copiando semana ${wIdx + 1} de ${targetRows.length} (${row.shortRange})...`);
+        const inSet = inMonthDaysByWeekId.get(row.weekId) || new Set<number>();
+        const existingList = existingByWeek[row.weekId] || [];
+        const preservedOutOfMonth = existingList.filter(e => !inSet.has(e.dayIndex));
+        const existingInMonthByCell = new Map<string, ScheduleEntry>();
+        existingList.forEach(e => {
+          if (inSet.has(e.dayIndex)) {
+            existingInMonthByCell.set(`${e.memberId}::${e.dayIndex}`, e);
+          }
+        });
+        const weekLocked = lockedAbsByWeek.get(row.weekId) || new Map<string, LockedAbsenceInput>();
+
+        const newInMonth: ScheduleEntry[] = [];
+        row.dates.forEach(d => {
+          if (!d.inMonth) return;
+          const occ = targetOcc[d.dayIndex]++;
+          const weekdayList = prevByWeekday[d.dayIndex];
+          const srcMap = weekdayList.length > 0 ? weekdayList[occ % weekdayList.length] : null;
+
+          activeMembers.forEach(m => {
+            const locked = weekLocked.get(`${m.id}::${d.dayIndex}`);
+            if (locked) {
+              newInMonth.push({
+                id: sanitizeId(`${m.id}__d${d.dayIndex}__${locked.shiftTypeId}`),
+                ownerId: user.uid,
+                weekId: row.weekId,
+                dayIndex: d.dayIndex,
+                shiftTypeId: locked.shiftTypeId,
+                memberId: m.id,
+                memberName: clampStr(m.name, 80),
+                note: '',
+              });
+              return;
+            }
+
+            const existingCell = existingInMonthByCell.get(`${m.id}::${d.dayIndex}`);
+            if (onlyEmptyDays && existingCell) {
+              newInMonth.push(existingCell);
+              return;
+            }
+
+            const srcEntry = srcMap?.get(m.id);
+            if (srcEntry) {
+              newInMonth.push({
+                id: sanitizeId(`${m.id}__d${d.dayIndex}__${srcEntry.shiftTypeId}`),
+                ownerId: user.uid,
+                weekId: row.weekId,
+                dayIndex: d.dayIndex,
+                shiftTypeId: srcEntry.shiftTypeId,
+                memberId: m.id,
+                memberName: clampStr(m.name, 80),
+                note: clampStr(srcEntry.note || '', 300),
+              });
+            }
+          });
+        });
+
+        row.dates.forEach(d => {
+          if (!d.inMonth) return;
+          const absentThatDay = newInMonth.filter(e => {
+            if (e.dayIndex !== d.dayIndex) return false;
+            const sh = shiftMap.get(e.shiftTypeId);
+            const upper = String(sh?.code || '').trim().toUpperCase();
+            return Boolean(sh && isAbsenceShift(sh) && sh.id !== 'estado_libre' && upper !== 'D' && upper !== 'L');
+          }).length;
+          workShifts.forEach(sh => {
+            if (Number(sh.minStaff || 0) <= 0) return;
+            const cnt = newInMonth.filter(e => e.dayIndex === d.dayIndex && e.shiftTypeId === sh.id).length;
+            if (cnt < Number(sh.minStaff || 0)) {
+              allWarnings.push(
+                `[${d.dayNumber} ${FULL_MONTHS[targetMonth0].slice(0, 3)}] ${sh.name}: ${cnt}/${sh.minStaff} mín.${
+                  absentThatDay > 0 ? ` (${absentThatDay} ausencia/s)` : ''
+                }`
+              );
+            }
+          });
+        });
+
+        await saveWeekEntriesBatch(teamId, row.weekStart, row.label, [...preservedOutOfMonth, ...newInMonth], {
+          summary: `Patrón copiado desde ${prevLabel} · ${row.label}`,
+        });
+      }
+
+      setMonthCursor({ year: targetYear, month: targetMonth0 });
+      setWeekStart(targetRows[0].weekStart);
+      if (user.isLocalDemo) {
+        syncLocalDemoToReact(weekIdFromMonday(targetRows[0].weekStart), targetRows);
+      }
+
+      return {
+        targetLabel,
+        summary: `Se copió el patrón semanal de ${prevLabel} sobre las ${targetRows.length} semanas de ${targetLabel}, manteniendo todas las vacaciones y ausencias bloqueadas.`,
+        vacationReport,
+        warnings: allWarnings.slice(0, 20),
+      };
+    }
+
+    const useLocalOnly = mode === 'local';
+    const answeredCriteria = ai.questions
+      .map(q => ({ question: q.question, answer: (ai.answers[q.id] || '').trim() }))
+      .filter(x => x.answer.length > 0);
+
+    let rollingPrevWeeks = await buildPreviousWeeksContext(teamId, targetRows[0].weekStart);
+
+    for (let wIdx = 0; wIdx < targetRows.length; wIdx++) {
+      const row = targetRows[wIdx];
+      onProgress(
+        `Generando semana ${wIdx + 1} de ${targetRows.length} (${row.shortRange}) ${
+          useLocalOnly ? 'con reglas locales' : 'con IA'
+        }...`
+      );
+
+      const weekLockedMap = lockedAbsByWeek.get(row.weekId) || new Map<string, LockedAbsenceInput>();
+      const weekLockedList = Array.from(weekLockedMap.values());
+
+      const data = (await callScheduleApi(
+        {
+          mode: 'generate',
+          weekStart: row.weekStart,
+          weekLabel: row.label,
+          shiftTypes: ws.shiftTypes,
+          teamMembers: sortedMembers,
+          instructions: effectiveInstructions,
+          rotationOptions: ai.rotationOptions,
+          answeredCriteria,
+          chatHistory: ai.chatHistory,
+          previousWeeks: rollingPrevWeeks.slice(-3),
+          lockedAbsences: weekLockedList,
+          rotationStep: wIdx,
+          totalWeeksToGenerate: targetRows.length,
+        },
+        useLocalOnly
+      )) as {
+        summary?: string;
+        warnings?: string[];
+        assignments?: Array<{
+          dayIndex: number;
+          shiftTypeId: string;
+          memberId: string;
+          memberName: string;
+          note?: string;
+        }>;
+      };
+
+      const rawAssignments = Array.isArray(data.assignments) ? data.assignments : [];
+      const inSet = inMonthDaysByWeekId.get(row.weekId) || new Set<number>();
+      const existingList = existingByWeek[row.weekId] || [];
+      const preservedOutOfMonth = existingList.filter(e => !inSet.has(e.dayIndex));
+      const existingInMonthByCell = new Map<string, ScheduleEntry>();
+      existingList.forEach(e => {
+        if (inSet.has(e.dayIndex)) {
+          existingInMonthByCell.set(`${e.memberId}::${e.dayIndex}`, e);
+        }
+      });
+
+      const mergedByCell = new Map<string, ScheduleEntry>();
+
+      rawAssignments.forEach(a => {
+        if (!inSet.has(a.dayIndex)) return;
+        const cellKey = `${a.memberId}::${a.dayIndex}`;
+        mergedByCell.set(cellKey, {
+          id: sanitizeId(`${a.memberId}__d${a.dayIndex}__${a.shiftTypeId}`),
+          ownerId: user.uid,
+          weekId: row.weekId,
+          dayIndex: a.dayIndex,
+          shiftTypeId: a.shiftTypeId,
+          memberId: a.memberId,
+          memberName: clampStr(a.memberName, 80),
+          note: clampStr(a.note || '', 300),
+        });
+      });
+
+      if (onlyEmptyDays) {
+        existingInMonthByCell.forEach((entry, cellKey) => {
+          mergedByCell.set(cellKey, entry);
+        });
+      }
+
+      weekLockedMap.forEach((la, cellKey) => {
+        mergedByCell.set(cellKey, {
+          id: sanitizeId(`${la.memberId}__d${la.dayIndex}__${la.shiftTypeId}`),
+          ownerId: user.uid,
+          weekId: row.weekId,
+          dayIndex: la.dayIndex,
+          shiftTypeId: la.shiftTypeId,
+          memberId: la.memberId,
+          memberName: clampStr(la.memberName, 80),
+          note: '',
+        });
+      });
+
+      const newInMonth = Array.from(mergedByCell.values());
+      const finalWeekEntries = [...preservedOutOfMonth, ...newInMonth];
+
+      const apiWarns = Array.isArray(data.warnings) ? data.warnings : [];
+      if (apiWarns.length > 0) {
+        apiWarns.forEach(w => {
+          allWarnings.push(`[${row.shortRange}] ${w}`);
+        });
+      } else {
+        row.dates.forEach(d => {
+          if (!d.inMonth) return;
+          const absCnt = newInMonth.filter(e => {
+            if (e.dayIndex !== d.dayIndex) return false;
+            const sh = shiftMap.get(e.shiftTypeId);
+            const upper = String(sh?.code || '').trim().toUpperCase();
+            return Boolean(sh && isAbsenceShift(sh) && sh.id !== 'estado_libre' && upper !== 'D' && upper !== 'L');
+          }).length;
+          workShifts.forEach(sh => {
+            if (Number(sh.minStaff || 0) <= 0) return;
+            const cnt = newInMonth.filter(e => e.dayIndex === d.dayIndex && e.shiftTypeId === sh.id).length;
+            if (cnt < Number(sh.minStaff || 0)) {
+              allWarnings.push(
+                `[${d.dayNumber} ${FULL_MONTHS[targetMonth0].slice(0, 3)}] ${sh.name}: ${cnt}/${sh.minStaff} mín.${
+                  absCnt > 0 ? ` (${absCnt} ausencia/s en ese día)` : ''
+                }`
+              );
+            }
+          });
+        });
+      }
+
+      await saveWeekEntriesBatch(teamId, row.weekStart, row.label, finalWeekEntries, {
+        instructions: effectiveInstructions,
+        summary: data.summary || '',
+      });
+
+      rollingPrevWeeks = [
+        ...rollingPrevWeeks,
+        {
+          weekStart: row.weekStart,
+          label: row.label,
+          instructions: effectiveInstructions,
+          entries: finalWeekEntries.map(e => {
+            const sh = shiftMap.get(e.shiftTypeId);
+            return {
+              dayIndex: e.dayIndex,
+              dayKey: DAYS[e.dayIndex]?.key || 'lun',
+              shiftTypeId: e.shiftTypeId,
+              shiftName: sh?.name || e.shiftTypeId,
+              memberId: e.memberId,
+              memberName: e.memberName,
+            };
+          }),
+        },
+      ];
+    }
+
+    setMonthCursor({ year: targetYear, month: targetMonth0 });
+    setWeekStart(targetRows[0].weekStart);
+    if (user.isLocalDemo) {
+      syncLocalDemoToReact(weekIdFromMonday(targetRows[0].weekStart), targetRows);
+    }
+
+    return {
+      targetLabel,
+      summary: `Se han generado las ${targetRows.length} semanas de ${targetLabel} (${
+        useLocalOnly ? 'reglas locales automáticas' : 'IA con reglas y contexto'
+      }), encadenando rotaciones y descansos semana a semana.`,
+      vacationReport,
+      warnings: allWarnings.slice(0, 20),
+    };
+  };
+
+  const handleGoogleLogin = async (useRedirect = false) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setWorkspaceError(null);
+    try {
+      if (useRedirect) {
+        sessionStorage.setItem('turnospro_pending_redirect', '1');
+        await signInWithRedirect(auth, googleProvider);
+      } else {
+        const cred = await signInWithPopup(auth, googleProvider);
+        if (cred?.user) {
+          setUser({
+            uid: cred.user.uid,
+            email: cred.user.email,
+            displayName: cred.user.displayName,
+            isLocalDemo: false,
+          });
+          setAuthReady(true);
+        } else {
+          setAuthError('Google no devolvió ninguna sesión de usuario. Prueba abrir la app en una pestaña nueva.');
+        }
+      }
+    } catch (err) {
+      sessionStorage.removeItem('turnospro_pending_redirect');
+      setAuthError(formatAuthErr(err));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const enterLocalDemoMode = () => {
+    sessionStorage.setItem('turnospro_demo_session', '1');
+    setAuthError(null);
+    setWorkspaceError(null);
+    setUser({
+      uid: 'local_demo',
+      email: null,
+      displayName: 'Modo local',
+      isLocalDemo: true,
+    });
+    syncLocalDemoToReact(weekId, monthRows);
+  };
+
+  const handleLogout = async () => {
+    setWorkspaceError(null);
+    if (user?.isLocalDemo) {
+      sessionStorage.removeItem('turnospro_demo_session');
+      setUser(null);
+      return;
+    }
+    await signOut(auth);
+  };
+
+  const isEmbedded = typeof window !== 'undefined' && window.self !== window.top;
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f6f8f7] text-sm text-[#006356] font-medium">
+        Cargando TurnosPro...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-[#f6f8f7] flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white border border-[#d8e1de] rounded-2xl overflow-hidden shadow-xs">
+          <div className="bg-[#006356] border-b-2 border-[#c59316] px-6 py-4 text-white">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#f3cf6b]">
+              Hotel Hacienda del Mar · Meliá Collection
+            </div>
+            <h1 className="text-xl font-bold font-display tracking-tight mt-0.5">TurnosPro</h1>
+          </div>
+
+          <div className="p-6 sm:p-7 space-y-5">
+            <p className="text-sm text-slate-600">
+              Planificador semanal y mensual de turnos de SS.TT. y Piscina, nocturnidad, contabilidad anual y PDF A4.
+            </p>
+
+            {authError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 leading-relaxed">
+                {authError}
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={authLoading}
+                onClick={() => handleGoogleLogin(false)}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#006356] text-white text-sm font-semibold hover:bg-[#004d43] disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                {authLoading ? 'Conectando con Google...' : 'Entrar con Google'}
+              </button>
+
+              {isEmbedded ? (
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block w-full text-center py-2.5 px-4 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50"
+                >
+                  Abrir en pestaña nueva para iniciar sesión ↗
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={authLoading}
+                  onClick={() => handleGoogleLogin(true)}
+                  className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                >
+                  Entrar sin ventana emergente (móvil)
+                </button>
+              )}
+
+              <div className="relative py-1">
+                <div className="border-t border-slate-200" />
+              </div>
+
+              <button
+                type="button"
+                onClick={enterLocalDemoMode}
+                className="w-full py-2.5 px-4 rounded-xl border border-[#d8e1de] bg-[#edf3f1] text-[#004d43] text-xs font-semibold hover:bg-[#dfebe7] cursor-pointer"
+              >
+                Probar en modo local (sin cuenta)
+              </button>
+            </div>
+
+            <div className="text-[11px] text-slate-400 pt-1">
+              Sincronización activa: {activeFirebaseConfig.projectId}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const activeWs: TeamWorkspace = (activeTeam && workspaces[activeTeam.id]) || {
+    shiftTypes: [],
+    teamMembers: [],
+    schedules: [],
+    entries: [],
+    ledgers: [],
+  };
+
+  return (
+    <div className="min-h-screen bg-[#f6f8f7] text-slate-900">
+      <TopNav
+        user={user}
+        tab={tab}
+        onSelectTab={setTab}
+        onSwitchAccount={() => handleGoogleLogin(false)}
+        onLogout={handleLogout}
+      />
+
+      {workspaceError && (
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-4">
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 flex items-center justify-between gap-3">
+            <span>{workspaceError}</span>
+            <button
+              type="button"
+              onClick={() => setWorkspaceError(null)}
+              className="text-rose-700 font-semibold hover:underline cursor-pointer shrink-0"
+            >
+              Ocultar
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main className="max-w-[1440px] mx-auto px-4 sm:px-6 py-5">
+        <ScheduleToolbar
+          tab={tab}
+          scope={scope}
+          weekStart={weekStart}
+          weekLabel={weekLabel}
+          monthLabel={monthLabel}
+          monthRows={monthRows}
+          teams={teams}
+          activeTeam={activeTeam}
+          viewMode={viewMode}
+          onChangeScope={setScope}
+          onSelectWeek={selectWeek}
+          onStepMonth={stepMonth}
+          onResetCurrentMonth={resetCurrentMonth}
+          onOpenStats={() => {
+            if (activeTeam) openStatsModal(activeTeam.id);
+          }}
+          onExportPdf={() =>
+            exportSchedulePdf({
+              scope,
+              teams: visibleTeams,
+              workspaces,
+              monthEntries,
+              weekStart,
+              weekId,
+              weekLabel,
+              monthLabel,
+              monthRows,
+            })
+          }
+          onSelectTeam={teamId => setActiveTeamId(teamId)}
+          onOpenRenameTeam={team =>
+            setTeamModal({ mode: 'rename', teamId: team.id, initialName: team.name })
+          }
+          onOpenNewTeam={() => setTeamModal({ mode: 'create', initialName: '' })}
+          onChangeViewMode={setViewMode}
+        />
+
+        {tab === 'cuadrante' && scope === 'semana' && (
+          <div className="space-y-8">
+            {visibleTeams.map((team, idx) => {
+              const ws = workspaces[team.id] || {
+                shiftTypes: [],
+                teamMembers: [],
+                schedules: [],
+                entries: [],
+              };
+              const aiState = getAiState(team.id);
+              return (
+                <WeeklyGrid
+                  key={team.id}
+                  team={team}
+                  teamIndex={idx}
+                  ws={ws}
+                  weekStart={weekStart}
+                  weekId={weekId}
+                  weekLabel={weekLabel}
+                  roleFilter={roleFilterByTeam[team.id] || 'all'}
+                  sortMode={Boolean(sortModeByTeam[team.id])}
+                  selectedShift={selectedShift}
+                  selectedEntry={selectedEntry}
+                  aiState={aiState}
+                  onChangeRoleFilter={role =>
+                    setRoleFilterByTeam(prev => ({ ...prev, [team.id]: role }))
+                  }
+                  onToggleSortMode={() =>
+                    setSortModeByTeam(prev => ({ ...prev, [team.id]: !prev[team.id] }))
+                  }
+                  onMoveMemberOrder={(mId, delta, onlyActive) =>
+                    moveMemberOrder(team.id, mId, delta, onlyActive)
+                  }
+                  onOpenRenameTeam={() =>
+                    setTeamModal({ mode: 'rename', teamId: team.id, initialName: team.name })
+                  }
+                  onOpenTeamStats={() => openStatsModal(team.id)}
+                  onOffsetWeekHours={delta => offsetWeekHours(team.id, delta)}
+                  onGoToTab={nextTab => {
+                    setActiveTeamId(team.id);
+                    setTab(nextTab);
+                  }}
+                  onOpenClearModal={sc => openClearModal(team.id, sc)}
+                  onSelectShiftPalette={shiftTypeId => {
+                    setSelectedEntry(null);
+                    setSelectedShift(shiftTypeId ? { teamId: team.id, shiftTypeId } : null);
+                  }}
+                  onSelectEntry={entryId => {
+                    setSelectedShift(null);
+                    setSelectedEntry(entryId ? { teamId: team.id, entryId } : null);
+                  }}
+                  onSetMemberDayShift={(dIdx, sId, m) => setMemberDayShift(team.id, dIdx, sId, m)}
+                  onMoveEntry={(eId, dIdx, sId, m) => moveEntry(team.id, eId, dIdx, sId, m)}
+                  onDeleteEntry={eId => deleteEntry(team.id, eId)}
+                  onOpenCellPicker={(mId, dIdx) =>
+                    setCellPicker({ teamId: team.id, memberId: mId, dayIndex: dIdx })
+                  }
+                  onOpenMemberStats={mId => openStatsModal(team.id, mId)}
+                  onQuickAddMember={(n, r) => quickAddMember(team.id, n, r)}
+                  onQuickAddShift={p => quickAddShift(team.id, p)}
+                  onUpdateAiState={patch => updateAiState(team.id, patch)}
+                  onUpdateRotation={rotPatch =>
+                    updateAiState(team.id, {
+                      rotationOptions: {
+                        ...getAiState(team.id).rotationOptions,
+                        ...rotPatch,
+                      },
+                    })
+                  }
+                  onAskCriteria={() => handleAskCriteria(team.id)}
+                  onSendChat={() => handleSendChat(team.id)}
+                  onOpenWeeksModal={() => setAiWeeksModalTeamId(team.id)}
+                  onGenerateLocalRules={() => handleGenerateSchedule(team.id, 1, true)}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        {tab === 'cuadrante' && scope === 'mes' && (
+          <div className="space-y-8">
+            {visibleTeams.map((team, idx) => {
+              const ws = workspaces[team.id] || {
+                shiftTypes: [],
+                teamMembers: [],
+                schedules: [],
+                entries: [],
+              };
+              return (
+                <MonthlyGrid
+                  key={team.id}
+                  team={team}
+                  teamIndex={idx}
+                  ws={ws}
+                  monthLabel={monthLabel}
+                  monthRows={monthRows}
+                  teamMonthEntries={monthEntries[team.id] || {}}
+                  roleFilter={roleFilterByTeam[team.id] || 'all'}
+                  sortMode={Boolean(sortModeByTeam[team.id])}
+                  selectedMonthShift={selectedMonthShift}
+                  onChangeRoleFilter={role =>
+                    setRoleFilterByTeam(prev => ({ ...prev, [team.id]: role }))
+                  }
+                  onToggleSortMode={() =>
+                    setSortModeByTeam(prev => ({ ...prev, [team.id]: !prev[team.id] }))
+                  }
+                  onMoveMemberOrder={(mId, delta, onlyActive) =>
+                    moveMemberOrder(team.id, mId, delta, onlyActive)
+                  }
+                  onOpenRenameTeam={() =>
+                    setTeamModal({ mode: 'rename', teamId: team.id, initialName: team.name })
+                  }
+                  onOpenTeamStats={() => openStatsModal(team.id, undefined, 'mes')}
+                  onOpenClearModal={() => openClearModal(team.id, 'mes')}
+                  onOpenWeek={wsDate => {
+                    selectWeek(wsDate);
+                    setScope('semana');
+                  }}
+                  onQuickAddMember={(n, r) => quickAddMember(team.id, n, r)}
+                  onSelectMonthShift={shiftTypeId =>
+                    setSelectedMonthShift(shiftTypeId ? { teamId: team.id, shiftTypeId } : null)
+                  }
+                  onSetMemberDayInWeek={(wStart, wLabel, dIdx, sId, m) =>
+                    setMemberDayShift(team.id, dIdx, sId, m, wStart, wLabel)
+                  }
+                  onDeleteEntryFromWeek={(wId, eId) => deleteEntry(team.id, eId, wId)}
+                  onOpenMonthPicker={picker => setMonthPicker(picker)}
+                  onOpenMemberStats={mId => openStatsModal(team.id, mId, 'mes')}
+                  onLoadJanuary2027={() => loadJanuary2027Preset(team.id)}
+                  onOpenPlanMonth={() => setMonthPlanModalTeamId(team.id)}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        {tab === 'nocturnidad' && activeTeam && (
+          <NightControlTab
+            team={activeTeam}
+            ws={activeWs}
+            monthLabel={monthLabel}
+            monthRows={monthRows}
+            teamMonthEntries={monthEntries[activeTeam.id] || {}}
+            onStepMonth={stepMonth}
+            onResetCurrentMonth={resetCurrentMonth}
+            onEnableTardeNightHours={() => enableTardeNightHours(activeTeam.id)}
+            onOpenMonthPicker={picker => setMonthPicker(picker)}
+          />
+        )}
+
+        {tab === 'contabilidad' && activeTeam && (
+          <AccountingTab
+            team={activeTeam}
+            ws={activeWs}
+            year={accountingYear}
+            onChangeYear={setAccountingYear}
+            yearEntries={yearEntriesByTeam[activeTeam.id] || []}
+            loadingYearEntries={loadingYearEntries}
+            onSaveLedger={ledger => saveLedger(activeTeam.id, ledger)}
+          />
+        )}
+
+        {tab === 'vacaciones' && activeTeam && (
+          <VacationsTab
+            team={activeTeam}
+            ws={activeWs}
+            year={vacationsYear}
+            onChangeYear={setVacationsYear}
+            onSaveVacationPlans={params => saveVacationPlans(activeTeam.id, params)}
+            onUpdateMemberPlanDays={params => updateMemberPlanDays(activeTeam.id, params)}
+            onClearYearPlans={targetYr => clearYearVacationPlans(activeTeam.id, targetYr)}
+          />
+        )}
+
+        {tab === 'equipo' && activeTeam && (
+          <TeamTab
+            team={activeTeam}
+            ws={activeWs}
+            onAddMember={() => setMemberModal({ teamId: activeTeam.id, memberId: null })}
+            onEditMember={mId => setMemberModal({ teamId: activeTeam.id, memberId: mId })}
+            onDeleteMember={mId => deleteMember(activeTeam.id, mId)}
+            onOpenMemberStats={mId => openStatsModal(activeTeam.id, mId)}
+            onMoveMemberOrder={(mId, delta, onlyActive) =>
+              moveMemberOrder(activeTeam.id, mId, delta, onlyActive)
+            }
+            onReorderMembersDrag={(dragId, dropId) =>
+              reorderMembersDrag(activeTeam.id, dragId, dropId)
+            }
+            onLoadSsttTemplate={async () => {
+              await loadSsttTemplate(activeTeam.id);
+            }}
+            onLoadJanuary2027={() => loadJanuary2027Preset(activeTeam.id)}
+          />
+        )}
+
+        {tab === 'turnos' && activeTeam && (
+          <ShiftsTab
+            team={activeTeam}
+            ws={activeWs}
+            onNewShift={() => setShiftModal({ teamId: activeTeam.id, mode: 'new_shift' })}
+            onNewAbsence={() => setShiftModal({ teamId: activeTeam.id, mode: 'new_absence' })}
+            onEditTime={sId =>
+              setShiftModal({ teamId: activeTeam.id, mode: 'edit_time', shiftId: sId })
+            }
+            onEditNight={sId =>
+              setShiftModal({ teamId: activeTeam.id, mode: 'edit_night', shiftId: sId })
+            }
+            onDeleteShift={sId => deleteShift(activeTeam.id, sId)}
+            onEnableTardeNightHours={() => enableTardeNightHours(activeTeam.id)}
+            onLoadSsttShifts={() => loadSsttShifts(activeTeam.id)}
+          />
+        )}
+
+        {tab === 'historial' && activeTeam && (
+          <HistoryTab
+            team={activeTeam}
+            ws={activeWs}
+            currentWeekId={weekId}
+            onOpenWeek={wsDate => {
+              selectWeek(wsDate);
+              setScope('semana');
+              setTab('cuadrante');
+            }}
+          />
+        )}
+      </main>
+
+      {cellPicker && workspaces[cellPicker.teamId] && (
+        <CellPickerModal
+          picker={cellPicker}
+          ws={workspaces[cellPicker.teamId]}
+          weekStart={weekStart}
+          weekId={weekId}
+          onAssign={(sId, m) => setMemberDayShift(cellPicker.teamId, cellPicker.dayIndex, sId, m)}
+          onDeleteEntry={eId => deleteEntry(cellPicker.teamId, eId)}
+          onClose={() => setCellPicker(null)}
+        />
+      )}
+
+      {monthPicker && workspaces[monthPicker.teamId] && (
+        <MonthPickerModal
+          picker={monthPicker}
+          ws={workspaces[monthPicker.teamId]}
+          monthEntries={monthEntries[monthPicker.teamId] || {}}
+          onAssign={(sId, m) =>
+            setMemberDayShift(
+              monthPicker.teamId,
+              monthPicker.dayIndex,
+              sId,
+              m,
+              monthPicker.weekStart,
+              monthPicker.weekLabel
+            )
+          }
+          onDeleteEntry={eId => deleteEntry(monthPicker.teamId, eId, monthPicker.weekId)}
+          onClose={() => setMonthPicker(null)}
+        />
+      )}
+
+      {aiWeeksModalTeamId && (
+        <AiWeeksModal
+          team={teams.find(t => t.id === aiWeeksModalTeamId) || teams[0]}
+          weekStart={weekStart}
+          selectedCount={getAiState(aiWeeksModalTeamId).selectedWeekCount || 1}
+          onSelectCount={n => updateAiState(aiWeeksModalTeamId, { selectedWeekCount: n })}
+          onConfirm={() => {
+            const targetId = aiWeeksModalTeamId;
+            const count = getAiState(targetId).selectedWeekCount || 1;
+            setAiWeeksModalTeamId(null);
+            handleGenerateSchedule(targetId, count, false);
+          }}
+          onClose={() => setAiWeeksModalTeamId(null)}
+        />
+      )}
+
+      {monthPlanModalTeamId && workspaces[monthPlanModalTeamId] && (
+        <MonthPlanModal
+          team={teams.find(t => t.id === monthPlanModalTeamId) || teams[0]}
+          ws={workspaces[monthPlanModalTeamId]}
+          currentMonthCursor={monthCursor}
+          initialInstructions={getAiState(monthPlanModalTeamId).instructions || ''}
+          onInspectMonth={handleInspectModalMonth}
+          onExecutePlan={params => executePlanMonth(monthPlanModalTeamId, params)}
+          onClose={() => setMonthPlanModalTeamId(null)}
+        />
+      )}
+
+      {statsModal && workspaces[statsModal.teamId] && (
+        <StatsModal
+          modal={statsModal}
+          team={teams.find(t => t.id === statsModal.teamId) || teams[0]}
+          ws={workspaces[statsModal.teamId]}
+          weekStart={weekStart}
+          weekId={weekId}
+          weekLabel={weekLabel}
+          monthLabel={monthLabel}
+          monthRows={monthRows}
+          monthEntries={monthEntries[statsModal.teamId] || {}}
+          allEntries={allStatsEntries}
+          onChangePeriod={period => {
+            setStatsModal(prev =>
+              prev ? { ...prev, period, loading: period === 'todo' } : prev
+            );
+            if (period === 'todo') {
+              loadAllHistoryForStats(statsModal.teamId);
+            }
+          }}
+          onSelectMember={memberId =>
+            setStatsModal(prev => (prev ? { ...prev, memberId } : prev))
+          }
+          onClose={() => setStatsModal(null)}
+        />
+      )}
+
+      {clearModal && (
+        <ClearScheduleModal
+          modal={clearModal}
+          team={teams.find(t => t.id === clearModal.teamId) || teams[0]}
+          weekLabel={weekLabel}
+          monthLabel={monthLabel}
+          onToggleConfirm={val =>
+            setClearModal(prev => (prev ? { ...prev, confirmed: val } : prev))
+          }
+          onConfirmClear={confirmClearModal}
+          onClose={() => setClearModal(null)}
+        />
+      )}
+
+      {memberModal && workspaces[memberModal.teamId] && (
+        <MemberModal
+          modal={memberModal}
+          team={teams.find(t => t.id === memberModal.teamId) || teams[0]}
+          ws={workspaces[memberModal.teamId]}
+          onSave={data => saveMember(memberModal.teamId, data)}
+          onClose={() => setMemberModal(null)}
+        />
+      )}
+
+      {shiftModal && workspaces[shiftModal.teamId] && (
+        <ShiftModal
+          modal={shiftModal}
+          ws={workspaces[shiftModal.teamId]}
+          onCreateShift={data => createShift(shiftModal.teamId, data)}
+          onUpdateShift={(sId, patch) => updateShift(shiftModal.teamId, sId, patch)}
+          onClose={() => setShiftModal(null)}
+        />
+      )}
+
+      {teamModal && (
+        <TeamModal
+          modal={teamModal}
+          onSave={name => {
+            if (teamModal.mode === 'create') createTeam(name);
+            else if (teamModal.teamId) renameTeam(teamModal.teamId, name);
+          }}
+          onClose={() => setTeamModal(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <TurnosProApp />
+    </AppErrorBoundary>
+  );
+}

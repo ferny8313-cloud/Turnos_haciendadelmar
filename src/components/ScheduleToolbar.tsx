@@ -1,0 +1,264 @@
+import React from 'react';
+import { AppTab, ScheduleScope, Team, ViewMode } from '../types';
+import { addDays, getMondayIso, MonthWeekRow } from '../utils/dateAndShift';
+
+interface ScheduleToolbarProps {
+  tab: AppTab;
+  scope: ScheduleScope;
+  weekStart: string;
+  weekLabel: string;
+  monthLabel: string;
+  monthRows: MonthWeekRow[];
+  teams: Team[];
+  activeTeam: Team | undefined;
+  viewMode: ViewMode;
+  onChangeScope: (scope: ScheduleScope) => void;
+  onSelectWeek: (mondayIso: string) => void;
+  onStepMonth: (delta: number) => void;
+  onResetCurrentMonth: () => void;
+  onOpenStats: () => void;
+  onExportPdf: () => void;
+  onSelectTeam: (teamId: string) => void;
+  onOpenRenameTeam: (team: Team) => void;
+  onOpenNewTeam: () => void;
+  onChangeViewMode: (mode: ViewMode) => void;
+}
+
+export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
+  tab,
+  scope,
+  weekStart,
+  weekLabel,
+  monthLabel,
+  monthRows,
+  teams,
+  activeTeam,
+  viewMode,
+  onChangeScope,
+  onSelectWeek,
+  onStepMonth,
+  onResetCurrentMonth,
+  onOpenStats,
+  onExportPdf,
+  onSelectTeam,
+  onOpenRenameTeam,
+  onOpenNewTeam,
+  onChangeViewMode,
+}) => {
+  const currentMonday = getMondayIso();
+
+  return (
+    <div className="bg-white border border-[#d8e1de] rounded-xl p-4 space-y-3 mb-5">
+      {tab === 'cuadrante' && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 border border-slate-200 rounded-lg p-1 bg-slate-100 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => onChangeScope('semana')}
+                className={`px-2.5 py-1 rounded whitespace-nowrap cursor-pointer ${
+                  scope === 'semana' ? 'bg-white font-semibold text-slate-900' : 'text-slate-600'
+                }`}
+              >
+                Semana
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeScope('mes')}
+                className={`px-2.5 py-1 rounded whitespace-nowrap cursor-pointer ${
+                  scope === 'mes' ? 'bg-white font-semibold text-slate-900' : 'text-slate-600'
+                }`}
+              >
+                Mes completo
+              </button>
+            </div>
+
+            {scope === 'semana' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSelectWeek(addDays(weekStart, -7))}
+                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  Anterior
+                </button>
+                <span className="text-sm font-semibold text-slate-900 px-1 whitespace-nowrap">
+                  {weekLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectWeek(addDays(weekStart, 7))}
+                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  Siguiente
+                </button>
+                <input
+                  type="date"
+                  value={weekStart}
+                  onChange={e => {
+                    if (e.target.value) {
+                      onSelectWeek(getMondayIso(new Date(`${e.target.value}T12:00:00`)));
+                    }
+                  }}
+                  className="border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono-tabular"
+                />
+                <div className="flex items-center gap-1 border border-slate-200 rounded-lg p-1 bg-slate-50 text-[11px]">
+                  {[
+                    { offset: 0, label: 'Hoy' },
+                    { offset: 7, label: '+1 sem' },
+                    { offset: 14, label: '+2 sem' },
+                    { offset: 21, label: '+3 sem' },
+                  ].map(item => (
+                    <button
+                      key={item.offset}
+                      type="button"
+                      onClick={() => onSelectWeek(addDays(currentMonday, item.offset))}
+                      className={`px-2 py-0.5 rounded whitespace-nowrap cursor-pointer ${
+                        weekStart === addDays(currentMonday, item.offset)
+                          ? 'bg-white font-semibold text-[#006356]'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onStepMonth(-1)}
+                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  Mes anterior
+                </button>
+                <span className="text-sm font-semibold text-slate-900 px-2 whitespace-nowrap">
+                  {monthLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onStepMonth(1)}
+                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  Mes siguiente
+                </button>
+                <button
+                  type="button"
+                  onClick={onResetCurrentMonth}
+                  className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  Mes actual
+                </button>
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenStats}
+              className="px-3 py-2 text-xs font-medium border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            >
+              Conteo por persona
+            </button>
+            <button
+              type="button"
+              onClick={onExportPdf}
+              className="px-4 py-2 text-xs font-medium bg-[#006356] text-white rounded-lg hover:bg-[#004d43] whitespace-nowrap cursor-pointer transition-colors"
+            >
+              {scope === 'mes' ? 'Imprimir mes (PDF A4)' : 'Imprimir semana (PDF A4)'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {scope === 'semana' && tab === 'cuadrante' && (
+        <div className="border-t border-slate-100 pt-2.5 flex items-center gap-2 overflow-x-auto text-[11px]">
+          <span className="text-slate-500 font-medium whitespace-nowrap">Semanas de {monthLabel}:</span>
+          {monthRows.map(r => (
+            <button
+              key={r.weekStart}
+              type="button"
+              onClick={() => onSelectWeek(r.weekStart)}
+              className={`px-2.5 py-1 rounded border whitespace-nowrap cursor-pointer ${
+                r.weekStart === weekStart
+                  ? 'border-[#006356] bg-[#edf3f1] text-[#004d43] font-semibold'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {r.shortRange}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className={`${tab === 'cuadrante' ? 'border-t border-slate-100 pt-3' : ''} flex flex-wrap items-center justify-between gap-2`}>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-slate-500">Equipos:</span>
+          {teams.map(t => {
+            const isActive = t.id === activeTeam?.id;
+            return (
+              <div
+                key={t.id}
+                className={`inline-flex items-center rounded-lg border overflow-hidden ${
+                  isActive
+                    ? 'bg-[#edf3f1] border-[#006356]/45 text-[#004d43]'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectTeam(t.id)}
+                  className={`px-3 py-1.5 text-xs whitespace-nowrap cursor-pointer ${isActive ? 'font-semibold' : ''}`}
+                >
+                  {t.name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenRenameTeam(t)}
+                  title="Editar nombre del equipo"
+                  className={`px-2 py-1.5 text-[11px] text-slate-400 hover:text-[#006356] border-l cursor-pointer ${
+                    isActive ? 'border-[#006356]/25' : 'border-slate-200'
+                  }`}
+                >
+                  Editar
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={onOpenNewTeam}
+            className="px-3 py-1.5 text-xs font-medium rounded-lg border border-dashed border-[#006356]/45 text-[#006356] hover:bg-[#edf3f1] whitespace-nowrap cursor-pointer"
+          >
+            + Nuevo equipo
+          </button>
+        </div>
+
+        {teams.length > 1 && tab === 'cuadrante' && (
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs">
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('all')}
+              className={`px-2.5 py-1 rounded whitespace-nowrap cursor-pointer ${
+                viewMode === 'all' ? 'bg-white font-semibold' : ''
+              }`}
+            >
+              Mapa completo ({teams.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('single')}
+              className={`px-2.5 py-1 rounded whitespace-nowrap cursor-pointer ${
+                viewMode === 'single' ? 'bg-white font-semibold' : ''
+              }`}
+            >
+              Solo {activeTeam?.name || ''}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

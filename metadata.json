@@ -1,0 +1,6 @@
+{
+  "name": "TurnosPro",
+  "description": "Gestión de cuadrantes de turnos semanales y mensuales por equipos, con asistente IA, conteo de horas nocturnas y exportación PDF A4.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

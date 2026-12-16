@@ -1,0 +1,720 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AccountingConceptKey,
+  AnnualHourLedger,
+  AnnualMonthHours,
+  ScheduleEntry,
+  Team,
+  TeamMember,
+  TeamWorkspace,
+} from '../types';
+import {
+  applyOverrides,
+  computeShiftNightHours,
+  createEmptyLedger,
+  isAbsenceShift,
+  ledgerIdFromYearMember,
+  MONTH_KEYS,
+  normalizeCodeKey,
+  parseIsoDate,
+  sortTeamMembers,
+} from '../utils/dateAndShift';
+import { exportAccountingPdf } from '../utils/pdfExport';
+import { ZoomableGridWrapper } from './ZoomableGridWrapper';
+
+const SHORT_MONTH_LABELS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+const CONCEPT_ROWS: Array<{
+  key: AccountingConceptKey;
+  label: string;
+  isNightRow?: boolean;
+  hasAllowance?: 'fuerzasMayorAllowance' | 'vacacionesAllowance';
+}> = [
+  { key: 'hExtras', label: 'H.Extras' },
+  { key: 'disfrutados', label: 'Disfrutados' },
+  { key: 'fuerzasMayor', label: 'H.Fuerzas Mayor', hasAllowance: 'fuerzasMayorAllowance' },
+  { key: 'vacaciones', label: 'Vacaciones', hasAllowance: 'vacacionesAllowance' },
+  { key: 'bajasHoras', label: 'Bajas - Horas' },
+  { key: 'formacion', label: 'Formación' },
+  { key: 'ccooHoras', label: 'CC.OO. Horas' },
+  { key: 'otros', label: 'Otros' },
+  { key: 'nocturnidadManual', label: 'Nocturnidad', isNightRow: true },
+];
+
+interface AccountingTabProps {
+  team: Team;
+  ws: TeamWorkspace;
+  year: number;
+  onChangeYear: (year: number) => void;
+  yearEntries: ScheduleEntry[];
+  loadingYearEntries: boolean;
+  onSaveLedger: (ledger: AnnualHourLedger) => Promise<void> | void;
+}
+
+function formatNum(val: number): string {
+  const rounded = Math.round((val || 0) * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded).replace('.', ',');
+}
+
+export const AccountingTab: React.FC<AccountingTabProps> = ({
+  team,
+  ws,
+  year,
+  onChangeYear,
+  yearEntries,
+  loadingYearEntries,
+  onSaveLedger,
+}) => {
+  const [selectedMemberId, setSelectedMemberId] = useState<string>('all');
+  const [editingCell, setEditingCell] = useState<{
+    memberId: string;
+    monthKey: string;
+    concept: AccountingConceptKey;
+    value: string;
+  } | null>(null);
+  const [editingNoteModal, setEditingNoteModal] = useState<{
+    member: TeamMember;
+    monthKey: string;
+    note: string;
+  } | null>(null);
+  const [draftApDates, setDraftApDates] = useState<Record<string, string>>({});
+  const [draftAllowances, setDraftAllowances] = useState<Record<string, number>>({});
+
+  const members = sortTeamMembers(ws.teamMembers.filter(m => m.active));
+  const visibleMembers =
+    selectedMemberId === 'all' ? members : members.filter(m => m.id === selectedMemberId);
+
+  useEffect(() => {
+    setDraftApDates({});
+    setDraftAllowances({});
+  }, [team.id, year]);
+
+  const schedByWeekId = useMemo(
+    () => new Map(ws.schedules.map(s => [s.id, s])),
+    [ws.schedules]
+  );
+
+  // Sync monthly night hours, vacation days, and sick-leave hours from schedule entries for the selected year
+  const syncedStatsByMemberMonth = useMemo(() => {
+    const map = new Map<string, { nightHours: number; vacDays: number; sickHours: number }>();
+    const baseShifts = ws.shiftTypes;
+
+    yearEntries.forEach(e => {
+      const sched = schedByWeekId.get(e.weekId);
+      const wsIso =
+        sched?.weekStart ||
+        (e.weekId.startsWith('sem_') ? e.weekId.slice(4).replace(/_/g, '-') : '');
+      if (!wsIso) return;
+      const baseDt = parseIsoDate(wsIso);
+      const dayDt = new Date(baseDt.getFullYear(), baseDt.getMonth(), baseDt.getDate() + Number(e.dayIndex || 0));
+      if (dayDt.getFullYear() !== year) return;
+
+      const mKey = MONTH_KEYS[dayDt.getMonth()];
+      const effShifts = applyOverrides(baseShifts, sched?.shiftOverrides);
+      const sh = effShifts.find(s => s.id === e.shiftTypeId) || baseShifts.find(s => s.id === e.shiftTypeId);
+      if (!sh) return;
+
+      const k = `${e.memberId}__${mKey}`;
+      const cur = map.get(k) || { nightHours: 0, vacDays: 0, sickHours: 0 };
+      const code = normalizeCodeKey(sh.code);
+
+      cur.nightHours += computeShiftNightHours(sh);
+      if (isAbsenceShift(sh)) {
+        if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') cur.vacDays += 1;
+        if (code === 'IT' || code === 'BE' || code === 'ENF' || sh.id === 'estado_enfermo') {
+          cur.sickHours += 8;
+        }
+      }
+      map.set(k, cur);
+    });
+
+    return map;
+  }, [yearEntries, year, schedByWeekId, ws.shiftTypes]);
+
+  const getLedgerForMember = (member: TeamMember): AnnualHourLedger => {
+    const targetId = ledgerIdFromYearMember(year, member.id);
+    const found = (ws.ledgers || []).find(l => l.id === targetId || (l.year === year && l.memberId === member.id));
+    return found || createEmptyLedger(year, member, team.ownerId || '');
+  };
+
+  const getEffectiveCellNumber = (
+    ledger: AnnualHourLedger,
+    memberId: string,
+    mKey: string,
+    concept: AccountingConceptKey
+  ): { value: number; isSynced: boolean } => {
+    const mData = ledger.months?.[mKey];
+    const explicit = mData?.[concept];
+    if (typeof explicit === 'number') {
+      return { value: explicit, isSynced: false };
+    }
+    const synced = syncedStatsByMemberMonth.get(`${memberId}__${mKey}`);
+    if (concept === 'nocturnidadManual' && synced && synced.nightHours > 0) {
+      return { value: Math.round(synced.nightHours * 100) / 100, isSynced: true };
+    }
+    return { value: 0, isSynced: false };
+  };
+
+  const commitCellEdit = async (
+    member: TeamMember,
+    mKey: string,
+    concept: AccountingConceptKey,
+    rawValue: string
+  ) => {
+    setEditingCell(null);
+    const ledger = getLedgerForMember(member);
+    const cleaned = rawValue.trim().replace(',', '.');
+    const prevMonths = { ...(ledger.months || {}) };
+    const prevMonthObj: AnnualMonthHours = { ...(prevMonths[mKey] || {}) };
+
+    if (cleaned === '') {
+      if (prevMonthObj[concept] === undefined) return;
+      delete prevMonthObj[concept];
+    } else {
+      const parsed = Number(cleaned);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1000) return;
+      const rounded = Math.round(parsed * 100) / 100;
+      if (prevMonthObj[concept] === rounded) return;
+      prevMonthObj[concept] = rounded;
+    }
+
+    const hasKeys = Object.keys(prevMonthObj).length > 0;
+    if (hasKeys) prevMonths[mKey] = prevMonthObj;
+    else delete prevMonths[mKey];
+
+    await onSaveLedger({
+      ...ledger,
+      months: prevMonths,
+    });
+  };
+
+  const saveMonthNote = async (member: TeamMember, mKey: string, note: string) => {
+    const ledger = getLedgerForMember(member);
+    const prevMonths = { ...(ledger.months || {}) };
+    const prevMonthObj: AnnualMonthHours = { ...(prevMonths[mKey] || {}) };
+    const cleanNote = note.trim().slice(0, 200);
+    if (cleanNote) prevMonthObj.note = cleanNote;
+    else delete prevMonthObj.note;
+
+    if (Object.keys(prevMonthObj).length > 0) prevMonths[mKey] = prevMonthObj;
+    else delete prevMonths[mKey];
+
+    await onSaveLedger({
+      ...ledger,
+      months: prevMonths,
+    });
+  };
+
+  const summaryKpis = useMemo(() => {
+    let totalExtras = 0;
+    let totalDisfrutados = 0;
+    let totalNoct = 0;
+    members.forEach(m => {
+      const ledger = getLedgerForMember(m);
+      MONTH_KEYS.forEach(mk => {
+        totalExtras += getEffectiveCellNumber(ledger, m.id, mk, 'hExtras').value;
+        totalDisfrutados += getEffectiveCellNumber(ledger, m.id, mk, 'disfrutados').value;
+        totalNoct += getEffectiveCellNumber(ledger, m.id, mk, 'nocturnidadManual').value;
+      });
+    });
+    return {
+      totalExtras: Math.round(totalExtras * 100) / 100,
+      totalDisfrutados: Math.round(totalDisfrutados * 100) / 100,
+      saldoNeto: Math.round((totalExtras - totalDisfrutados) * 100) / 100,
+      totalNoct: Math.round(totalNoct * 100) / 100,
+    };
+  }, [members, ws.ledgers, syncedStatsByMemberMonth, year]);
+
+  const buildPdfPayload = () =>
+    visibleMembers.map(member => {
+      const ledger = getLedgerForMember(member);
+      const sumByKey = (concept: AccountingConceptKey) =>
+        MONTH_KEYS.reduce((acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, concept).value, 0);
+
+      const hExtSum = sumByKey('hExtras');
+      const disfSum = sumByKey('disfrutados');
+      const net = hExtSum - disfSum;
+
+      return {
+        memberName: member.name,
+        employeeNumber: member.employeeNumber || '',
+        apDate: ledger.apDate || '',
+        rows: CONCEPT_ROWS.map(c => {
+          const sum = sumByKey(c.key);
+          let extra = '';
+          if (c.hasAllowance === 'fuerzasMayorAllowance') {
+            extra = `${formatNum(Math.max(0, (ledger.fuerzasMayorAllowance ?? 32) - sum))} / ${formatNum(ledger.fuerzasMayorAllowance ?? 32)}`;
+          } else if (c.hasAllowance === 'vacacionesAllowance') {
+            const bolsa = ledger.vacacionesAllowance ?? member.vacationAllowance ?? 50;
+            extra = `${formatNum(Math.max(0, bolsa - sum))} / ${formatNum(bolsa)}`;
+          }
+          return {
+            label: c.label,
+            months: MONTH_KEYS.map(mk => {
+              const { value } = getEffectiveCellNumber(ledger, member.id, mk, c.key);
+              return value > 0 ? formatNum(value) : '';
+            }),
+            sum: formatNum(sum),
+            extra,
+          };
+        }),
+        netBalance: `${formatNum(net)} h`,
+      };
+    });
+
+  const handleExportCsv = () => {
+    const lines: string[] = [];
+    visibleMembers.forEach(member => {
+      const ledger = getLedgerForMember(member);
+      lines.push(`"${member.name}";"Año ${year}";${SHORT_MONTH_LABELS.join(';')};SUMA;A.P.`);
+      CONCEPT_ROWS.forEach((c, rIdx) => {
+        const vals = MONTH_KEYS.map(mk => {
+          const { value } = getEffectiveCellNumber(ledger, member.id, mk, c.key);
+          return value > 0 ? formatNum(value) : '';
+        });
+        const sum = MONTH_KEYS.reduce(
+          (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, c.key).value,
+          0
+        );
+        lines.push([`"${c.label}"`, '', ...vals, formatNum(sum), rIdx === 0 ? ledger.apDate || '' : ''].join(';'));
+      });
+      const hExt = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'hExtras').value, 0);
+      const disf = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value, 0);
+      lines.push(`"TOTAL SALDO";;;;;;;;;;;;;"${formatNum(hExt - disf)} h";`);
+      lines.push('');
+    });
+    const blob = new Blob([`\ufeff${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `contabilidad-horas-${team.name.toLowerCase().replace(/\s+/g, '-')}-${year}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <section className="space-y-4">
+      <div className="bg-white border border-[#d8e1de] rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#006356]">
+            Documento Contable Anual · Hotel Hacienda del Mar Meliá Collection
+          </div>
+          <h2 className="text-base font-bold text-slate-900">
+            {team.name} · Registro anual de horas {year}
+          </h2>
+          <p className="text-xs text-slate-500">
+            Edita horas extras, compensaciones (disfrutados), fuerzas mayor, vacaciones y bajas. Nocturnidad se sincroniza desde los cuadrantes.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex items-center gap-1 border border-[#d8e1de] rounded-lg p-1 bg-[#edf3f1]">
+            {[year - 1, year, year + 1].map(y => (
+              <button
+                key={y}
+                type="button"
+                onClick={() => onChangeYear(y)}
+                className={`px-2.5 py-1 rounded font-mono-tabular font-semibold cursor-pointer ${
+                  y === year ? 'bg-[#006356] text-white' : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                {y}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={selectedMemberId}
+            onChange={e => setSelectedMemberId(e.target.value)}
+            className="border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 font-medium"
+          >
+            <option value="all">Toda la plantilla ({members.length})</option>
+            {members.map(m => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="px-3 py-1.5 font-medium border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+          >
+            Exportar CSV / Excel
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              exportAccountingPdf({
+                team,
+                year,
+                ledgers: buildPdfPayload(),
+              })
+            }
+            className="px-3.5 py-1.5 font-semibold bg-[#006356] text-white rounded-lg hover:bg-[#004d43] cursor-pointer"
+          >
+            Imprimir Contable (PDF A4)
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
+          <div className="text-[11px] font-medium text-slate-500">Total H.Extras ({year})</div>
+          <div className="text-xl font-bold font-mono-tabular text-slate-900 mt-0.5">
+            {formatNum(summaryKpis.totalExtras)} h
+          </div>
+        </div>
+        <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
+          <div className="text-[11px] font-medium text-slate-500">Total Disfrutados</div>
+          <div className="text-xl font-bold font-mono-tabular text-slate-900 mt-0.5">
+            {formatNum(summaryKpis.totalDisfrutados)} h
+          </div>
+        </div>
+        <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
+          <div className="text-[11px] font-medium text-slate-500">Saldo neto departamento</div>
+          <div
+            className={`text-xl font-bold font-mono-tabular mt-0.5 ${
+              summaryKpis.saldoNeto >= 0 ? 'text-[#006356]' : 'text-rose-700'
+            }`}
+          >
+            {formatNum(summaryKpis.saldoNeto)} h
+          </div>
+        </div>
+        <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
+          <div className="text-[11px] font-medium text-slate-500">Nocturnidad anual</div>
+          <div className="text-xl font-bold font-mono-tabular text-[#004d43] mt-0.5">
+            {loadingYearEntries ? 'Calculando...' : `${formatNum(summaryKpis.totalNoct)} h`}
+          </div>
+        </div>
+      </div>
+
+      {visibleMembers.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
+          No hay personas activas en este equipo para mostrar en el registro contable.
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {visibleMembers.map((member, mIdx) => {
+            const ledger = getLedgerForMember(member);
+            const apVal = draftApDates[member.id] ?? ledger.apDate ?? '';
+            const fmAllowance = draftAllowances[`${member.id}_fm`] ?? ledger.fuerzasMayorAllowance ?? 32;
+            const vacAllowance =
+              draftAllowances[`${member.id}_vac`] ??
+              ledger.vacacionesAllowance ??
+              member.vacationAllowance ??
+              50;
+
+            const hExtrasSum = MONTH_KEYS.reduce(
+              (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'hExtras').value,
+              0
+            );
+            const disfrutadosSum = MONTH_KEYS.reduce(
+              (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value,
+              0
+            );
+            const netSaldo = hExtrasSum - disfrutadosSum;
+
+            return (
+              <ZoomableGridWrapper key={member.id} minWidth={1020}>
+                <table className="w-full min-w-[1020px] border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#006356] text-white">
+                      <th className="px-3 py-2 text-center font-mono-tabular border-r border-[#027868] w-10">
+                        {mIdx + 1}
+                      </th>
+                      <th
+                        colSpan={16}
+                        className="px-3 py-2 text-left font-bold uppercase tracking-wide"
+                      >
+                        {member.name}
+                        {member.employeeNumber ? (
+                          <span className="ml-2 text-emerald-100/85 font-mono-tabular font-normal">
+                            · Nº {member.employeeNumber}
+                          </span>
+                        ) : null}
+                      </th>
+                    </tr>
+                    <tr className="bg-[#edf3f1] border-b border-[#b9ccc7] text-[11px] font-semibold text-slate-800">
+                      <th className="px-3 py-1.5 text-left border-r border-[#b9ccc7] w-36 bg-white">
+                        FECHAS
+                      </th>
+                      <th className="px-2 py-1.5 text-center border-r border-[#b9ccc7] bg-[#7c9c96] text-white font-mono-tabular w-14">
+                        {year}
+                      </th>
+                      {SHORT_MONTH_LABELS.map((mLabel, mIndex) => {
+                        const mKey = MONTH_KEYS[mIndex];
+                        const hasNote = Boolean(ledger.months?.[mKey]?.note);
+                        return (
+                          <th
+                            key={mKey}
+                            className="px-1.5 py-1.5 text-center border-r border-[#b9ccc7] bg-white min-w-[48px] relative"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingNoteModal({
+                                  member,
+                                  monthKey: mKey,
+                                  note: ledger.months?.[mKey]?.note || '',
+                                })
+                              }
+                              title={hasNote ? `Nota: ${ledger.months?.[mKey]?.note}` : 'Añadir nota de mes'}
+                              className="hover:text-[#006356] cursor-pointer"
+                            >
+                              {mLabel}
+                            </button>
+                            {hasNote && (
+                              <span
+                                className="absolute top-0 right-0 w-0 h-0 border-t-[6px] border-t-rose-600 border-l-[6px] border-l-transparent"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </th>
+                        );
+                      })}
+                      <th className="px-2 py-1.5 text-center border-r border-[#b9ccc7] bg-white font-bold w-16">
+                        SUMA
+                      </th>
+                      <th className="px-2 py-1.5 text-center border-r border-[#b9ccc7] bg-white font-bold w-24">
+                        SUMA
+                      </th>
+                      <th className="px-2 py-1.5 text-center bg-white w-24">A.P.</th>
+                    </tr>
+                  </thead>
+
+                  <tbody className="divide-y divide-slate-200">
+                    {CONCEPT_ROWS.map((concept, rIdx) => {
+                      const rowSum = MONTH_KEYS.reduce(
+                        (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, concept.key).value,
+                        0
+                      );
+
+                      return (
+                        <tr key={concept.key} className="hover:bg-[#f6f8f7]">
+                          <td className="px-3 py-1.5 font-medium text-slate-900 border-r border-slate-200 bg-white">
+                            {concept.label}
+                          </td>
+                          <td className="px-2 py-1.5 bg-[#7c9c96]/85 border-r border-[#65847e]" />
+                          {MONTH_KEYS.map(mKey => {
+                            const { value, isSynced } = getEffectiveCellNumber(
+                              ledger,
+                              member.id,
+                              mKey,
+                              concept.key
+                            );
+                            const isEditing =
+                              editingCell?.memberId === member.id &&
+                              editingCell.monthKey === mKey &&
+                              editingCell.concept === concept.key;
+
+                            return (
+                              <td
+                                key={mKey}
+                                onClick={() => {
+                                  if (!isEditing) {
+                                    setEditingCell({
+                                      memberId: member.id,
+                                      monthKey: mKey,
+                                      concept: concept.key,
+                                      value: value > 0 ? String(value) : '',
+                                    });
+                                  }
+                                }}
+                                title={
+                                  concept.isNightRow && isSynced
+                                    ? 'Calculado desde el cuadrante (clic para ajustar manualmente)'
+                                    : 'Clic para editar horas'
+                                }
+                                className={`px-1 py-1 text-center font-mono-tabular border-r border-slate-200 cursor-pointer hover:bg-[#edf3f1] ${
+                                  concept.isNightRow && isSynced ? 'bg-[#edf3f1]/70 text-[#004d43]' : ''
+                                }`}
+                              >
+                                {isEditing ? (
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editingCell.value}
+                                    onChange={e =>
+                                      setEditingCell(prev =>
+                                        prev ? { ...prev, value: e.target.value } : prev
+                                      )
+                                    }
+                                    onBlur={() =>
+                                      commitCellEdit(member, mKey, concept.key, editingCell.value)
+                                    }
+                                    onKeyDown={e => {
+                                      if (e.key === 'Enter') {
+                                        commitCellEdit(member, mKey, concept.key, editingCell.value);
+                                      } else if (e.key === 'Escape') {
+                                        setEditingCell(null);
+                                      }
+                                    }}
+                                    className="w-11 text-center rounded border border-[#006356] bg-white px-0.5 py-0.5 text-xs font-mono-tabular"
+                                  />
+                                ) : value > 0 ? (
+                                  <span className="font-semibold">{formatNum(value)}</span>
+                                ) : (
+                                  <span className="text-slate-200">·</span>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td className="px-2 py-1.5 text-center font-mono-tabular font-bold text-slate-800 border-r border-slate-200 bg-slate-50">
+                            {formatNum(rowSum)}
+                          </td>
+                          <td className="px-2 py-1 text-center font-mono-tabular border-r border-slate-200 bg-slate-50/60">
+                            {concept.hasAllowance === 'fuerzasMayorAllowance' ? (
+                              <div className="flex items-center justify-center gap-1">
+                                <span className="font-semibold text-slate-800">
+                                  {formatNum(Math.max(0, fmAllowance - rowSum))}/
+                                </span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={500}
+                                  value={fmAllowance}
+                                  onChange={e =>
+                                    setDraftAllowances(prev => ({
+                                      ...prev,
+                                      [`${member.id}_fm`]: Number(e.target.value),
+                                    }))
+                                  }
+                                  onBlur={e =>
+                                    onSaveLedger({
+                                      ...ledger,
+                                      fuerzasMayorAllowance: Math.max(0, Math.min(500, Number(e.target.value || 0))),
+                                    })
+                                  }
+                                  className="w-10 text-center rounded border border-slate-200 bg-white px-0.5 py-0.5 text-[11px]"
+                                />
+                              </div>
+                            ) : concept.hasAllowance === 'vacacionesAllowance' ? (
+                              <div className="flex items-center justify-center gap-1">
+                                <span className="font-semibold text-emerald-800">
+                                  {formatNum(Math.max(0, vacAllowance - rowSum))}/
+                                </span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={365}
+                                  value={vacAllowance}
+                                  onChange={e =>
+                                    setDraftAllowances(prev => ({
+                                      ...prev,
+                                      [`${member.id}_vac`]: Number(e.target.value),
+                                    }))
+                                  }
+                                  onBlur={e =>
+                                    onSaveLedger({
+                                      ...ledger,
+                                      vacacionesAllowance: Math.max(0, Math.min(365, Number(e.target.value || 0))),
+                                    })
+                                  }
+                                  className="w-10 text-center rounded border border-slate-200 bg-white px-0.5 py-0.5 text-[11px]"
+                                />
+                              </div>
+                            ) : (
+                              ''
+                            )}
+                          </td>
+                          {rIdx === 0 && (
+                            <td
+                              rowSpan={CONCEPT_ROWS.length}
+                              className="px-2 py-2 text-center align-middle bg-white border-l border-slate-200"
+                            >
+                              <input
+                                type="text"
+                                maxLength={40}
+                                value={apVal}
+                                placeholder="dd/mm/aaaa"
+                                onChange={e =>
+                                  setDraftApDates(prev => ({ ...prev, [member.id]: e.target.value }))
+                                }
+                                onBlur={e => {
+                                  const nextVal = e.target.value.trim().slice(0, 40);
+                                  if (nextVal !== (ledger.apDate || '')) {
+                                    onSaveLedger({ ...ledger, apDate: nextVal });
+                                  }
+                                }}
+                                className="w-20 text-center rounded border border-slate-200 px-1 py-1 text-[11px] font-mono-tabular"
+                              />
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+
+                  <tfoot>
+                    <tr className="border-t-2 border-slate-300 font-bold text-slate-900">
+                      <td colSpan={14} className="px-3 py-2 text-right border-r border-slate-300 bg-white">
+                        TOTAL
+                      </td>
+                      <td className="px-2 py-2 text-center font-mono-tabular border-r border-[#65847e] bg-[#7c9c96] text-white">
+                        {formatNum(netSaldo)} h
+                      </td>
+                      <td colSpan={2} className="px-2 py-2 text-center text-[11px] font-normal text-slate-600 bg-[#edf3f1]">
+                        H.Extras − Disfrutados
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </ZoomableGridWrapper>
+            );
+          })}
+        </div>
+      )}
+
+      {editingNoteModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setEditingNoteModal(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl shadow-xl w-full max-w-sm p-5 space-y-3 text-xs"
+            onClick={e => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-bold text-slate-900">
+              Nota de {SHORT_MONTH_LABELS[Number(editingNoteModal.monthKey) - 1]} {year} · {editingNoteModal.member.name}
+            </h3>
+            <textarea
+              rows={3}
+              maxLength={200}
+              value={editingNoteModal.note}
+              onChange={e =>
+                setEditingNoteModal(prev => (prev ? { ...prev, note: e.target.value } : prev))
+              }
+              placeholder="Ej. Guardia fin de semana + compensación..."
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingNoteModal(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await saveMonthNote(
+                    editingNoteModal.member,
+                    editingNoteModal.monthKey,
+                    editingNoteModal.note
+                  );
+                  setEditingNoteModal(null);
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white font-semibold cursor-pointer"
+              >
+                Guardar nota
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

@@ -1,0 +1,560 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isOwner(userId) && request.auth.token.email_verified == true;
+    }
+
+    function isTeamParentOwned(userId, teamId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/teams/$(teamId))
+        && get(/databases/$(database)/documents/users/$(userId)/teams/$(teamId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() <= 200
+        && data.displayName is string
+        && data.displayName.size() <= 120;
+    }
+
+    function isValidTeam(data, userId, teamId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'description', 'isDefault'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'description', 'isDefault'])
+        && data.id == teamId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.description is string
+        && data.description.size() <= 300
+        && data.isDefault is bool;
+    }
+
+    function isValidShiftType(data, userId, shiftId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'code', 'startTime', 'endTime',
+          'color', 'minStaff', 'maxStaff', 'sortOrder', 'active'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'code', 'startTime', 'endTime',
+          'color', 'minStaff', 'maxStaff', 'sortOrder', 'active',
+          'hasNightHours', 'nightStartTime', 'nightEndTime', 'nightHours'
+        ])
+        && data.id == shiftId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && data.code is string
+        && data.code.size() >= 1
+        && data.code.size() <= 10
+        && data.startTime is string
+        && data.startTime.size() == 5
+        && data.startTime.matches('^[0-2][0-9]:[0-5][0-9]$')
+        && data.endTime is string
+        && data.endTime.size() == 5
+        && data.endTime.matches('^[0-2][0-9]:[0-5][0-9]$')
+        && data.color is string
+        && data.color.size() <= 16
+        && data.minStaff is number
+        && data.minStaff >= 0
+        && data.minStaff <= 100
+        && data.maxStaff is number
+        && data.maxStaff >= 1
+        && data.maxStaff <= 100
+        && data.sortOrder is number
+        && data.sortOrder >= 0
+        && data.sortOrder <= 1000
+        && data.active is bool
+        && (!('hasNightHours' in data) || data.hasNightHours is bool)
+        && (!('nightStartTime' in data) || (data.nightStartTime is string && data.nightStartTime.size() == 5 && data.nightStartTime.matches('^[0-2][0-9]:[0-5][0-9]$')))
+        && (!('nightEndTime' in data) || (data.nightEndTime is string && data.nightEndTime.size() == 5 && data.nightEndTime.matches('^[0-2][0-9]:[0-5][0-9]$')))
+        && (!('nightHours' in data) || (data.nightHours is number && data.nightHours >= 0 && data.nightHours <= 24));
+    }
+
+    function isValidStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidTeamMember(data, userId, memberId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'role', 'allowedShiftIds', 'preferredShiftIds',
+          'unavailableDays', 'maxWeeklyShifts', 'notes', 'sortOrder', 'active'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'role', 'employeeNumber', 'vacationAllowance',
+          'allowedShiftIds', 'preferredShiftIds',
+          'unavailableDays', 'maxWeeklyShifts', 'notes', 'sortOrder', 'active'
+        ])
+        && data.id == memberId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.role is string
+        && data.role.size() <= 60
+        && (!('employeeNumber' in data) || (data.employeeNumber is string && data.employeeNumber.size() <= 24))
+        && (!('vacationAllowance' in data) || (data.vacationAllowance is number && data.vacationAllowance >= 0 && data.vacationAllowance <= 365))
+        && isValidStringArray(data.allowedShiftIds, 30)
+        && isValidStringArray(data.preferredShiftIds, 30)
+        && isValidStringArray(data.unavailableDays, 7)
+        && data.maxWeeklyShifts is number
+        && data.maxWeeklyShifts >= 1
+        && data.maxWeeklyShifts <= 7
+        && data.notes is string
+        && data.notes.size() <= 500
+        && data.sortOrder is number
+        && data.sortOrder >= 0
+        && data.sortOrder <= 1000
+        && data.active is bool;
+    }
+
+    function isValidAnnualHourLedger(data, userId, ledgerId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'year', 'memberId', 'fuerzasMayorAllowance',
+          'vacacionesAllowance', 'apDate', 'observations', 'months'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'year', 'memberId', 'fuerzasMayorAllowance',
+          'vacacionesAllowance', 'apDate', 'observations', 'months'
+        ])
+        && data.id == ledgerId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.year is int
+        && data.year >= 2020
+        && data.year <= 2100
+        && isValidId(data.memberId)
+        && data.fuerzasMayorAllowance is number
+        && data.fuerzasMayorAllowance >= 0
+        && data.fuerzasMayorAllowance <= 500
+        && data.vacacionesAllowance is number
+        && data.vacacionesAllowance >= 0
+        && data.vacacionesAllowance <= 365
+        && data.apDate is string
+        && data.apDate.size() <= 40
+        && data.observations is string
+        && data.observations.size() <= 1000
+        && data.months is map
+        && data.months.size() <= 12;
+    }
+
+    function isValidWeeklySchedule(data, userId, weekId) {
+      return data.keys().hasAll(['id', 'ownerId', 'weekStart', 'label', 'status'])
+        && data.keys().hasOnly(['id', 'ownerId', 'weekStart', 'label', 'status', 'instructions', 'summary', 'shiftOverrides'])
+        && data.id == weekId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.weekStart is string
+        && data.weekStart.size() == 10
+        && data.weekStart.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.label is string
+        && data.label.size() >= 1
+        && data.label.size() <= 80
+        && data.status is string
+        && data.status in ['draft', 'published']
+        && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 1000))
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 800))
+        && (!('shiftOverrides' in data) || (data.shiftOverrides is map && data.shiftOverrides.size() <= 50));
+    }
+
+    function isValidScheduleEntry(data, userId, weekId, entryId) {
+      return data.keys().hasAll(['id', 'ownerId', 'weekId', 'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note'])
+        && data.keys().hasOnly(['id', 'ownerId', 'weekId', 'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note'])
+        && data.id == entryId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.weekId == weekId
+        && isValidId(data.weekId)
+        && data.dayIndex is int
+        && data.dayIndex >= 0
+        && data.dayIndex <= 6
+        && isValidId(data.shiftTypeId)
+        && isValidId(data.memberId)
+        && data.memberName is string
+        && data.memberName.size() >= 1
+        && data.memberName.size() <= 80
+        && data.note is string
+        && data.note.size() <= 300;
+    }
+
+    function isValidAnnualVacationPlan(data, userId, planId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'year', 'memberId', 'memberName',
+          'sourceFileName', 'updatedAt', 'days'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'year', 'memberId', 'memberName',
+          'sourceFileName', 'updatedAt', 'days'
+        ])
+        && data.id == planId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.year is int
+        && data.year >= 2020
+        && data.year <= 2100
+        && isValidId(data.memberId)
+        && data.memberName is string
+        && data.memberName.size() >= 1
+        && data.memberName.size() <= 80
+        && data.sourceFileName is string
+        && data.sourceFileName.size() <= 160
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 40
+        && data.days is map
+        && data.days.size() <= 366;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId);
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName']);
+
+      match /teams/{teamId} {
+        allow get: if isOwner(userId) && isValidId(teamId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(teamId)
+          && isValidTeam(incoming(), userId, teamId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(teamId)
+          && isValidTeam(incoming(), userId, teamId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().isDefault == existing().isDefault
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description']);
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(teamId)
+          && !existing().isDefault;
+
+        match /shiftTypes/{shiftId} {
+          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(shiftId) && isTeamParentOwned(userId, teamId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(shiftId)
+            && isValidShiftType(incoming(), userId, shiftId)
+            && isTeamParentOwned(userId, teamId);
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(shiftId)
+            && isValidShiftType(incoming(), userId, shiftId)
+            && isTeamParentOwned(userId, teamId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'code', 'startTime', 'endTime', 'color', 'minStaff',
+              'maxStaff', 'sortOrder', 'active', 'hasNightHours',
+              'nightStartTime', 'nightEndTime', 'nightHours'
+            ]);
+          allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(shiftId) && isTeamParentOwned(userId, teamId);
+        }
+
+        match /teamMembers/{memberId} {
+          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(memberId) && isTeamParentOwned(userId, teamId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(memberId)
+            && isValidTeamMember(incoming(), userId, memberId)
+            && isTeamParentOwned(userId, teamId);
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(memberId)
+            && isValidTeamMember(incoming(), userId, memberId)
+            && isTeamParentOwned(userId, teamId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'role', 'employeeNumber', 'vacationAllowance',
+                'allowedShiftIds', 'preferredShiftIds',
+                'unavailableDays', 'maxWeeklyShifts', 'notes', 'sortOrder', 'active'
+              ])
+            );
+          allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(memberId) && isTeamParentOwned(userId, teamId);
+        }
+
+        match /annualHourLedgers/{ledgerId} {
+          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(ledgerId) && isTeamParentOwned(userId, teamId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(ledgerId)
+            && isValidAnnualHourLedger(incoming(), userId, ledgerId)
+            && isTeamParentOwned(userId, teamId);
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(ledgerId)
+            && isValidAnnualHourLedger(incoming(), userId, ledgerId)
+            && isTeamParentOwned(userId, teamId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().year == existing().year
+            && incoming().memberId == existing().memberId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fuerzasMayorAllowance', 'vacacionesAllowance', 'apDate', 'observations', 'months'
+            ]);
+          allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(ledgerId) && isTeamParentOwned(userId, teamId);
+        }
+
+        match /annualVacationPlans/{planId} {
+          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(planId) && isTeamParentOwned(userId, teamId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(planId)
+            && isValidAnnualVacationPlan(incoming(), userId, planId)
+            && isTeamParentOwned(userId, teamId);
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(planId)
+            && isValidAnnualVacationPlan(incoming(), userId, planId)
+            && isTeamParentOwned(userId, teamId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().year == existing().year
+            && incoming().memberId == existing().memberId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberName', 'sourceFileName', 'updatedAt', 'days'
+            ]);
+          allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(planId) && isTeamParentOwned(userId, teamId);
+        }
+
+        match /weeklySchedules/{weekId} {
+          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(weekId) && isTeamParentOwned(userId, teamId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(weekId)
+            && isValidWeeklySchedule(incoming(), userId, weekId)
+            && isTeamParentOwned(userId, teamId);
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(weekId)
+            && isValidWeeklySchedule(incoming(), userId, weekId)
+            && isTeamParentOwned(userId, teamId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().weekStart == existing().weekStart
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'label', 'instructions', 'summary', 'status', 'shiftOverrides'
+            ]);
+          allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(weekId) && isTeamParentOwned(userId, teamId);
+
+          match /entries/{entryId} {
+            allow get: if isOwner(userId) && isValidId(teamId) && isValidId(weekId) && isValidId(entryId) && isTeamParentOwned(userId, teamId);
+            allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+            allow create: if isVerifiedOwner(userId)
+              && isValidId(userId)
+              && isValidId(teamId)
+              && isValidId(weekId)
+              && isValidId(entryId)
+              && isValidScheduleEntry(incoming(), userId, weekId, entryId)
+              && isTeamParentOwned(userId, teamId);
+            allow update: if isVerifiedOwner(userId)
+              && isValidId(userId)
+              && isValidId(teamId)
+              && isValidId(weekId)
+              && isValidId(entryId)
+              && isValidScheduleEntry(incoming(), userId, weekId, entryId)
+              && isTeamParentOwned(userId, teamId)
+              && incoming().id == existing().id
+              && incoming().ownerId == existing().ownerId
+              && incoming().weekId == existing().weekId
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note'
+              ]);
+            allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(weekId) && isValidId(entryId) && isTeamParentOwned(userId, teamId);
+          }
+        }
+      }
+
+      match /shiftTypes/{shiftId} {
+        allow get: if isOwner(userId) && isValidId(shiftId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(shiftId)
+          && isValidShiftType(incoming(), userId, shiftId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(shiftId)
+          && isValidShiftType(incoming(), userId, shiftId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'code', 'startTime', 'endTime', 'color', 'minStaff',
+            'maxStaff', 'sortOrder', 'active', 'hasNightHours',
+            'nightStartTime', 'nightEndTime', 'nightHours'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(shiftId);
+      }
+
+      match /teamMembers/{memberId} {
+        allow get: if isOwner(userId) && isValidId(memberId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memberId)
+          && isValidTeamMember(incoming(), userId, memberId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memberId)
+          && isValidTeamMember(incoming(), userId, memberId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'role', 'employeeNumber', 'vacationAllowance',
+              'allowedShiftIds', 'preferredShiftIds',
+              'unavailableDays', 'maxWeeklyShifts', 'notes', 'sortOrder', 'active'
+            ])
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(memberId);
+      }
+
+      match /annualHourLedgers/{ledgerId} {
+        allow get: if isOwner(userId) && isValidId(ledgerId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(ledgerId)
+          && isValidAnnualHourLedger(incoming(), userId, ledgerId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(ledgerId)
+          && isValidAnnualHourLedger(incoming(), userId, ledgerId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().year == existing().year
+          && incoming().memberId == existing().memberId
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fuerzasMayorAllowance', 'vacacionesAllowance', 'apDate', 'observations', 'months'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(ledgerId);
+      }
+
+      match /annualVacationPlans/{planId} {
+        allow get: if isOwner(userId) && isValidId(planId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(planId)
+          && isValidAnnualVacationPlan(incoming(), userId, planId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(planId)
+          && isValidAnnualVacationPlan(incoming(), userId, planId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().year == existing().year
+          && incoming().memberId == existing().memberId
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberName', 'sourceFileName', 'updatedAt', 'days'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(planId);
+      }
+
+      match /weeklySchedules/{weekId} {
+        allow get: if isOwner(userId) && isValidId(weekId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(weekId)
+          && isValidWeeklySchedule(incoming(), userId, weekId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(weekId)
+          && isValidWeeklySchedule(incoming(), userId, weekId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().weekStart == existing().weekStart
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label', 'instructions', 'summary', 'status', 'shiftOverrides'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(weekId);
+
+        match /entries/{entryId} {
+          allow get: if isOwner(userId) && isValidId(weekId) && isValidId(entryId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(weekId)
+            && isValidId(entryId)
+            && isValidScheduleEntry(incoming(), userId, weekId, entryId);
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(weekId)
+            && isValidId(entryId)
+            && isValidScheduleEntry(incoming(), userId, weekId, entryId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().weekId == existing().weekId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note'
+            ]);
+          allow delete: if isVerifiedOwner(userId) && isValidId(weekId) && isValidId(entryId);
+        }
+      }
+    }
+  }
+}

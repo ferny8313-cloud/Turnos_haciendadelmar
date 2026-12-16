@@ -1,0 +1,195 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile stored privately under their UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["uid", "email", "displayName"]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "Scheduling team owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "isDefault": { "type": "boolean" }
+      },
+      "required": ["id", "ownerId", "name", "description", "isDefault"]
+    },
+    "ShiftType": {
+      "title": "ShiftType",
+      "description": "Work shift or absence/leave status definition for a team.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "startTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" },
+        "endTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" },
+        "color": { "type": "string", "maxLength": 16 },
+        "minStaff": { "type": "number" },
+        "maxStaff": { "type": "number" },
+        "sortOrder": { "type": "number" },
+        "active": { "type": "boolean" },
+        "hasNightHours": { "type": "boolean" },
+        "nightStartTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" },
+        "nightEndTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" },
+        "nightHours": { "type": "number" }
+      },
+      "required": ["id", "ownerId", "name", "code", "startTime", "endTime", "color", "minStaff", "maxStaff", "sortOrder", "active"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Team member with role, weekly limits, and shift constraints.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "maxLength": 60 },
+        "employeeNumber": { "type": "string", "maxLength": 24 },
+        "vacationAllowance": { "type": "number" },
+        "allowedShiftIds": { "type": "array" },
+        "preferredShiftIds": { "type": "array" },
+        "unavailableDays": { "type": "array" },
+        "maxWeeklyShifts": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "sortOrder": { "type": "number" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["id", "ownerId", "name", "role", "allowedShiftIds", "preferredShiftIds", "unavailableDays", "maxWeeklyShifts", "notes", "sortOrder", "active"]
+    },
+    "AnnualHourLedger": {
+      "title": "AnnualHourLedger",
+      "description": "Annual departmental accounting ledger of extra hours, compensation days, vacation, sick leave, and night hours per team member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "year": { "type": "integer" },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fuerzasMayorAllowance": { "type": "number" },
+        "vacacionesAllowance": { "type": "number" },
+        "apDate": { "type": "string", "maxLength": 40 },
+        "observations": { "type": "string", "maxLength": 1000 },
+        "months": { "type": "object" }
+      },
+      "required": ["id", "ownerId", "year", "memberId", "fuerzasMayorAllowance", "vacacionesAllowance", "apDate", "observations", "months"]
+    },
+    "WeeklySchedule": {
+      "title": "WeeklySchedule",
+      "description": "Weekly schedule metadata, AI criteria, and per-week shift overrides.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekStart": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "instructions": { "type": "string", "maxLength": 1000 },
+        "summary": { "type": "string", "maxLength": 800 },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "shiftOverrides": { "type": "object" }
+      },
+      "required": ["id", "ownerId", "weekStart", "label", "status"]
+    },
+    "ScheduleEntry": {
+      "title": "ScheduleEntry",
+      "description": "Individual shift assignment for a team member on a specific day of a week.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dayIndex": { "type": "integer" },
+        "shiftTypeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["id", "ownerId", "weekId", "dayIndex", "shiftTypeId", "memberId", "memberName", "note"]
+    },
+    "AnnualVacationPlan": {
+      "title": "AnnualVacationPlan",
+      "description": "Annual vacation and absence calendar per team member imported from Excel or entered manually.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "year": { "type": "integer" },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sourceFileName": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "days": { "type": "object" }
+      },
+      "required": ["id", "ownerId", "year", "memberId", "memberName", "sourceFileName", "updatedAt", "days"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile."
+    },
+    "/users/{userId}/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/Team" },
+      "description": "Teams owned by the user."
+    },
+    "/users/{userId}/shiftTypes/{shiftId}": {
+      "schema": { "$ref": "#/entities/ShiftType" },
+      "description": "Shift types for the default team."
+    },
+    "/users/{userId}/teamMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Members for the default team."
+    },
+    "/users/{userId}/annualHourLedgers/{ledgerId}": {
+      "schema": { "$ref": "#/entities/AnnualHourLedger" },
+      "description": "Annual hour accounting ledgers for the default team."
+    },
+    "/users/{userId}/weeklySchedules/{weekId}": {
+      "schema": { "$ref": "#/entities/WeeklySchedule" },
+      "description": "Weekly schedules for the default team."
+    },
+    "/users/{userId}/weeklySchedules/{weekId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/ScheduleEntry" },
+      "description": "Shift assignments for the default team."
+    },
+    "/users/{userId}/teams/{teamId}/shiftTypes/{shiftId}": {
+      "schema": { "$ref": "#/entities/ShiftType" },
+      "description": "Shift types for an extra team."
+    },
+    "/users/{userId}/teams/{teamId}/teamMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Members for an extra team."
+    },
+    "/users/{userId}/teams/{teamId}/annualHourLedgers/{ledgerId}": {
+      "schema": { "$ref": "#/entities/AnnualHourLedger" },
+      "description": "Annual hour accounting ledgers for an extra team."
+    },
+    "/users/{userId}/teams/{teamId}/weeklySchedules/{weekId}": {
+      "schema": { "$ref": "#/entities/WeeklySchedule" },
+      "description": "Weekly schedules for an extra team."
+    },
+    "/users/{userId}/teams/{teamId}/weeklySchedules/{weekId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/ScheduleEntry" },
+      "description": "Shift assignments for an extra team."
+    },
+    "/users/{userId}/annualVacationPlans/{planId}": {
+      "schema": { "$ref": "#/entities/AnnualVacationPlan" },
+      "description": "Annual vacation/absence calendar plans for the default team."
+    },
+    "/users/{userId}/teams/{teamId}/annualVacationPlans/{planId}": {
+      "schema": { "$ref": "#/entities/AnnualVacationPlan" },
+      "description": "Annual vacation/absence calendar plans for an extra team."
+    }
+  }
+}

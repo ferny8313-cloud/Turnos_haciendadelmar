@@ -1,0 +1,354 @@
+import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { GoogleGenAI } from '@google/genai';
+import { createServer as createViteServer } from 'vite';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const DAYS_LABEL = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+
+interface ShiftInput {
+  id: string;
+  name: string;
+  code: string;
+  startTime: string;
+  endTime: string;
+  minStaff?: number;
+  maxStaff?: number;
+  active?: boolean;
+  hasNightHours?: boolean;
+}
+
+interface MemberInput {
+  id: string;
+  name: string;
+  role?: string;
+  allowedShiftIds?: string[];
+  preferredShiftIds?: string[];
+  unavailableDays?: string[];
+  maxWeeklyShifts?: number;
+  notes?: string;
+  active?: boolean;
+}
+
+function isAbsence(s: ShiftInput): boolean {
+  if (!s) return false;
+  if (String(s.id || '').startsWith('estado_')) return true;
+  return s.startTime === '00:00' && s.endTime === '00:00' && Number(s.minStaff || 0) === 0;
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.post('/api/generate-schedule', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const mode = String(body.mode || 'generate');
+      if (!['ask_criteria', 'chat', 'generate'].includes(mode)) {
+        return res.status(400).json({ error: 'Modo de asistente no válido.' });
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'No hay clave GEMINI_API_KEY configurada en el servidor. Configúrala en Settings > Secrets o utiliza el modo de reglas locales.',
+        });
+      }
+
+      const rawShifts: ShiftInput[] = Array.isArray(body.shiftTypes) ? body.shiftTypes : [];
+      const rawMembers: MemberInput[] = Array.isArray(body.teamMembers) ? body.teamMembers : [];
+      const activeShifts = rawShifts.filter(s => s && s.active !== false);
+      const activeMembers = rawMembers.filter(m => m && m.active !== false);
+
+      if (activeShifts.filter(s => !isAbsence(s)).length === 0) {
+        return res.status(400).json({ error: 'Debes tener al menos un turno de trabajo activo.' });
+      }
+      if (activeMembers.length === 0) {
+        return res.status(400).json({ error: 'Debes añadir al menos una persona activa en el equipo.' });
+      }
+
+      const isPoolMember = (m: MemberInput) => {
+        const r = String(m.role || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        if (r.includes('piscin')) return true;
+        const n = String(m.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        return (
+          (r === '' || r.includes('tecnic') || r.includes('sstt')) &&
+          (n.includes('lasheras') || n.includes('mingorance') || n.includes('frederic') || n.includes('perrin') || n.includes('kevin'))
+        );
+      };
+      const isPoolShift = (s: ShiftInput) => {
+        const n = String(s.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        return String(s.id || '').startsWith('turno_piscina_') || s.id === 'turno_m6' || n.includes('piscina') || s.code === 'M6';
+      };
+
+      const contextPayload = {
+        weekStart: String(body.weekStart || ''),
+        weekLabel: String(body.weekLabel || ''),
+        rotationStep: Number(body.rotationStep || 1),
+        totalWeeksToGenerate: Number(body.totalWeeksToGenerate || 1),
+        instructions: String(body.instructions || ''),
+        rotationOptions: body.rotationOptions || {},
+        answeredCriteria: Array.isArray(body.answeredCriteria) ? body.answeredCriteria : [],
+        chatHistory: Array.isArray(body.chatHistory) ? body.chatHistory.slice(-12) : [],
+        previousWeeks: Array.isArray(body.previousWeeks) ? body.previousWeeks.slice(-4) : [],
+        lockedAbsences: Array.isArray(body.lockedAbsences) ? body.lockedAbsences : [],
+        shiftTypes: activeShifts.map(s => ({
+          id: s.id,
+          name: s.name,
+          code: s.code,
+          startTime: s.startTime,
+          endTime: s.endTime,
+          isAbsence: isAbsence(s),
+          isPiscinaShift: isPoolShift(s),
+          minStaff: Number(s.minStaff || 0),
+          maxStaff: Number(s.maxStaff || 0),
+          hasNightHours: Boolean(s.hasNightHours),
+        })),
+        teamMembers: activeMembers.map(m => {
+          const piscinero = isPoolMember(m);
+          return {
+            id: m.id,
+            name: m.name,
+            role: m.role || '',
+            rotationGroup: piscinero ? 'PISCINA' : 'SSTT',
+            maxWeeklyShifts: Number(m.maxWeeklyShifts || 5),
+            allowedShiftIds: Array.isArray(m.allowedShiftIds) ? m.allowedShiftIds : [],
+            preferredShiftIds: Array.isArray(m.preferredShiftIds) ? m.preferredShiftIds : [],
+            unavailableDays: Array.isArray(m.unavailableDays) ? m.unavailableDays : [],
+            notes: m.notes || '',
+          };
+        }),
+      };
+
+      if (mode === 'ask_criteria') {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          store: false,
+          system_instruction:
+            'Eres un planificador experto de cuadrantes de turnos laborales en español. Analiza el equipo, los turnos, las reglas previas y las semanas anteriores. Responde SIEMPRE con JSON válido siguiendo el esquema.',
+          input:
+            'Genera un breve resumen de diagnóstico y de 3 a 4 preguntas rápidas con 3 opciones cortas cada una para afinar los criterios de rotación, descansos y coberturas de esta semana.\n\nContexto:\n' +
+            JSON.stringify(contextPayload),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                summary: { type: 'string', description: 'Resumen amigable del estado del equipo y turnos.' },
+                questions: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      id: { type: 'string' },
+                      question: { type: 'string' },
+                      quickOptions: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['id', 'question', 'quickOptions'],
+                  },
+                },
+              },
+              required: ['summary', 'questions'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse(interaction.output_text || '{}');
+        return res.json({
+          summary: String(parsed.summary || 'Listo para organizar los turnos.'),
+          questions: Array.isArray(parsed.questions) ? parsed.questions : [],
+        });
+      }
+
+      if (mode === 'chat') {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          store: false,
+          system_instruction:
+            'Eres un asistente experto de cuadrantes laborales en español. Conversa con el responsable del equipo para clarificar y consolidar las reglas de turnos, descansos, rotaciones y restricciones. Devuelve JSON con reply (respuesta clara en español), refinedCriteria (texto consolidado y conciso <= 950 caracteres con todas las reglas vigentes para guardar en el cuadro de criterios) y readyToGenerate (boolean).',
+          input:
+            'Contexto actual y conversación:\n' + JSON.stringify(contextPayload),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                reply: { type: 'string' },
+                refinedCriteria: { type: 'string' },
+                readyToGenerate: { type: 'boolean' },
+              },
+              required: ['reply', 'refinedCriteria', 'readyToGenerate'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse(interaction.output_text || '{}');
+        return res.json({
+          reply: String(parsed.reply || 'Reglas actualizadas.'),
+          refinedCriteria: String(parsed.refinedCriteria || contextPayload.instructions).slice(0, 1000),
+          readyToGenerate: Boolean(parsed.readyToGenerate ?? true),
+        });
+      }
+
+      // mode === 'generate'
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        store: false,
+        system_instruction:
+          'Eres un motor de planificación de cuadrantes semanales de trabajo (Lunes=0 a Domingo=6). ' +
+          'Reglas estrictas:\n' +
+          '1. Solo puedes usar los memberId y shiftTypeId exactos proporcionados en el contexto.\n' +
+          '2. Cada persona puede tener como máximo 1 asignación por día (dayIndex 0..6).\n' +
+          '3. Respeta maxWeeklyShifts (turnos de trabajo, sin contar estados de ausencia como L, D, V, VAC, IT, ENF, AP, P, F).\n' +
+          '4. Respeta unavailableDays (lun=0, mar=1, mie=2, jue=3, vie=4, sab=5, dom=6), allowedShiftIds, excludeFromTardesMemberIds, y evita Noche -> Mañana el día siguiente si avoidNightToMorning es true (incluyendo domingo previo en previousWeeks -> lunes).\n' +
+          '5. Si rotationOptions.markRestWithFreeCode es true y existe un turno de descanso (estado_libre, código L o D), asigna ese turno en los días libres de cada trabajador.\n' +
+          '6. Si previousWeeks tiene historial, rota los turnos y/o libranzas de forma justa y equilibrando tardes acumuladas (balanceTardes).\n' +
+          '7. Los miembros con rotationGroup "PISCINA" (piscineros) llevan una rotación INDEPENDIENTE al resto de SSTT: asígnales únicamente sus turnos de Piscina (isPiscinaShift=true / allowedShiftIds) y no los mezcles con turnos exclusivos de SSTT (Tarde 16-00h, G, M81-82, T81-82, Noche), ni asignes turnos de Piscina a técnicos SSTT.\n' +
+          '8. Respeta OBLIGATORIAMENTE lockedAbsences: si una persona tiene una ausencia fijada (Vacaciones V, Baja IT, Permiso P/AP, SFD, ERT, etc.) en un dayIndex, DEBES asignarle exactamente ese shiftTypeId en ese dayIndex, ajustar los días restantes de esa persona y reorganizar al resto del equipo.\n' +
+          '9. Indica en warnings cualquier turno/día que no alcance su minStaff y señala si se debe a vacaciones/bajas en ese tramo.',
+        input:
+          'Genera el cuadrante completo para la semana indicada.\n\nContexto:\n' + JSON.stringify(contextPayload),
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string', description: 'Resumen breve en español de la rotación aplicada.' },
+              warnings: { type: 'array', items: { type: 'string' } },
+              assignments: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    dayIndex: { type: 'integer', description: '0=Lunes .. 6=Domingo' },
+                    shiftTypeId: { type: 'string' },
+                    memberId: { type: 'string' },
+                    note: { type: 'string' },
+                  },
+                  required: ['dayIndex', 'shiftTypeId', 'memberId'],
+                },
+              },
+            },
+            required: ['summary', 'warnings', 'assignments'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(interaction.output_text || '{}');
+      const memberMap = new Map(activeMembers.map(m => [m.id, m]));
+      const shiftMap = new Map(activeShifts.map(s => [s.id, s]));
+      const seenCell = new Set<string>();
+      const validAssignments: Array<{
+        dayIndex: number;
+        shiftTypeId: string;
+        memberId: string;
+        memberName: string;
+        note: string;
+      }> = [];
+
+      const rawLocked = Array.isArray(body.lockedAbsences) ? body.lockedAbsences : [];
+      for (const la of rawLocked) {
+        const dIdx = Math.round(Number(la?.dayIndex));
+        if (!Number.isInteger(dIdx) || dIdx < 0 || dIdx > 6) continue;
+        const member = memberMap.get(String(la?.memberId || ''));
+        const shift = shiftMap.get(String(la?.shiftTypeId || ''));
+        if (!member || !shift) continue;
+        const cellKey = `${member.id}::${dIdx}`;
+        if (seenCell.has(cellKey)) continue;
+        seenCell.add(cellKey);
+        validAssignments.push({
+          dayIndex: dIdx,
+          shiftTypeId: shift.id,
+          memberId: member.id,
+          memberName: member.name,
+          note: '',
+        });
+      }
+
+      const rawAssignments = Array.isArray(parsed.assignments) ? parsed.assignments : [];
+      for (const a of rawAssignments) {
+        const dIdx = Math.round(Number(a?.dayIndex));
+        if (!Number.isInteger(dIdx) || dIdx < 0 || dIdx > 6) continue;
+        const member = memberMap.get(String(a?.memberId || ''));
+        const shift = shiftMap.get(String(a?.shiftTypeId || ''));
+        if (!member || !shift) continue;
+        const cellKey = `${member.id}::${dIdx}`;
+        if (seenCell.has(cellKey)) continue;
+        seenCell.add(cellKey);
+        validAssignments.push({
+          dayIndex: dIdx,
+          shiftTypeId: shift.id,
+          memberId: member.id,
+          memberName: member.name,
+          note: String(a?.note || '').slice(0, 160),
+        });
+      }
+
+      const warnings: string[] = Array.isArray(parsed.warnings)
+        ? parsed.warnings.map((w: unknown) => String(w)).slice(0, 12)
+        : [];
+
+      // Verify coverage minimums deterministically
+      const workShifts = activeShifts.filter(s => !isAbsence(s));
+      for (let d = 0; d < 7; d++) {
+        for (const sh of workShifts) {
+          const count = validAssignments.filter(a => a.dayIndex === d && a.shiftTypeId === sh.id).length;
+          const minS = Number(sh.minStaff || 0);
+          if (count < minS) {
+            const msg = `${DAYS_LABEL[d]}: ${sh.name} (${count}/${minS} mín.)`;
+            if (!warnings.includes(msg)) warnings.push(msg);
+          }
+        }
+      }
+
+      return res.json({
+        summary: String(parsed.summary || 'Cuadrante generado con Gemini.').slice(0, 580),
+        warnings: warnings.slice(0, 12),
+        assignments: validAssignments,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Error interno generando el cuadrante.';
+      console.error('Error in /api/generate-schedule:', err);
+      return res.status(500).json({ error: message });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`TurnosPro server running on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer();
