@@ -2,8 +2,15 @@ export type AppTab = 'cuadrante' | 'nocturnidad' | 'contabilidad' | 'vacaciones'
 export type ScheduleScope = 'semana' | 'mes';
 export type ViewMode = 'all' | 'single';
 export type StatsPeriod = 'semana' | 'mes' | 'todo';
-export type RotationMode = 'auto' | 'weekly_same_shift' | 'balance_mixed' | 'fixed_shift_rotate_rest' | 'sstt_sat_fri_1t';
+export type RotationMode =
+  | 'auto'
+  | 'weekly_same_shift'
+  | 'balance_mixed'
+  | 'fixed_shift_rotate_rest'
+  | 'sstt_sat_fri_1t'
+  | 'piscina_low_10_4';
 export type PlanTargetGroup = 'all' | 'sstt' | 'piscina';
+export type PiscinaSeason = 'auto' | 'low' | 'high';
 
 export interface FirebaseConfig {
   projectId: string;
@@ -155,6 +162,13 @@ export interface GroupRuleProfile {
   consecutiveRestDays: boolean;
   markRestWithFreeCode: boolean;
   instructions: string;
+  piscinaSeason?: PiscinaSeason;
+  piscinaLowWorkDays?: number;
+  piscinaLowRestDays?: number;
+  piscinaCoverShiftType?: 'manana' | 'tarde';
+  piscinaMainMemberId?: string;
+  piscinaFdMemberId?: string;
+  piscinaCycleAnchorDate?: string;
 }
 
 export interface RotationOptions {
@@ -229,7 +243,9 @@ export interface StatsModalState {
 export interface ClearModalState {
   teamId: string;
   scope: ScheduleScope;
+  targetGroup: PlanTargetGroup;
   entryCount: number;
+  countsByGroup: { all: number; sstt: number; piscina: number };
   loadingCount: boolean;
   clearing: boolean;
   confirmed: boolean;

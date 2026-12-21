@@ -2086,11 +2086,30 @@ function TurnosProApp() {
     }
   };
 
-  const openClearModal = async (teamId: string, targetScope: ScheduleScope) => {
+  const isEntryInActiveMonth = (wStart: string, dayIndex: number): boolean => {
+    const iso = addDays(wStart, Number(dayIndex));
+    const prefix = `${monthCursor.year}-${String(monthCursor.month + 1).padStart(2, '0')}-`;
+    return iso.startsWith(prefix);
+  };
+
+  const entryMatchesClearGroup = (teamId: string, memberId: string, targetGroup: PlanTargetGroup): boolean => {
+    if (targetGroup === 'all') return true;
+    const mem = (workspaces[teamId]?.teamMembers || []).find(m => m.id === memberId);
+    if (!mem) return targetGroup === 'sstt';
+    return targetGroup === 'piscina' ? isPiscineroMember(mem) : !isPiscineroMember(mem);
+  };
+
+  const openClearModal = async (
+    teamId: string,
+    targetScope: ScheduleScope,
+    initialGroup: PlanTargetGroup = 'all'
+  ) => {
     setClearModal({
       teamId,
       scope: targetScope,
+      targetGroup: initialGroup,
       entryCount: 0,
+      countsByGroup: { all: 0, sstt: 0, piscina: 0 },
       loadingCount: true,
       clearing: false,
       confirmed: false,
@@ -2098,25 +2117,61 @@ function TurnosProApp() {
     });
 
     if (!user) return;
+    const targetWeeksMeta =
+      targetScope === 'semana'
+        ? [{ weekId, weekStart }]
+        : monthRows.map(r => ({ weekId: r.weekId, weekStart: r.weekStart }));
+
+    const tally = (entries: Array<{ memberId: string; dayIndex: number }>, wStart: string, counts: { all: number; sstt: number; piscina: number }) => {
+      entries.forEach(e => {
+        if (targetScope === 'mes' && !isEntryInActiveMonth(wStart, e.dayIndex)) return;
+        counts.all += 1;
+        if (entryMatchesClearGroup(teamId, e.memberId, 'piscina')) counts.piscina += 1;
+        else counts.sstt += 1;
+      });
+    };
+
     if (user.isLocalDemo) {
       const teamWeeks = localStoreRef.current.entriesByTeamWeek[teamId] || {};
-      const count =
-        targetScope === 'semana'
-          ? (teamWeeks[weekId] || []).length
-          : monthRows.reduce((acc, r) => acc + (teamWeeks[r.weekId] || []).length, 0);
-      setClearModal(prev => (prev ? { ...prev, entryCount: count, loadingCount: false } : prev));
+      const counts = { all: 0, sstt: 0, piscina: 0 };
+      targetWeeksMeta.forEach(w => tally(teamWeeks[w.weekId] || [], w.weekStart, counts));
+      setClearModal(prev =>
+        prev
+          ? {
+              ...prev,
+              countsByGroup: counts,
+              entryCount: counts[prev.targetGroup],
+              loadingCount: false,
+            }
+          : prev
+      );
       return;
     }
 
     try {
-      const targetWeeks = targetScope === 'semana' ? [weekId] : monthRows.map(r => r.weekId);
       const snaps = await Promise.all(
-        targetWeeks.map(wId =>
-          getDocs(query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500)))
+        targetWeeksMeta.map(w =>
+          getDocs(query(entriesCol(user.uid, teamId, w.weekId), where('ownerId', '==', user.uid), limit(500)))
         )
       );
-      const count = snaps.reduce((acc, s) => acc + s.size, 0);
-      setClearModal(prev => (prev ? { ...prev, entryCount: count, loadingCount: false } : prev));
+      const counts = { all: 0, sstt: 0, piscina: 0 };
+      snaps.forEach((snap, idx) => {
+        const docs = snap.docs.map(d => {
+          const data = d.data() as Partial<ScheduleEntry>;
+          return { memberId: String(data.memberId || ''), dayIndex: Number(data.dayIndex ?? -1) };
+        });
+        tally(docs, targetWeeksMeta[idx].weekStart, counts);
+      });
+      setClearModal(prev =>
+        prev
+          ? {
+              ...prev,
+              countsByGroup: counts,
+              entryCount: counts[prev.targetGroup],
+              loadingCount: false,
+            }
+          : prev
+      );
     } catch (err) {
       setClearModal(prev =>
         prev ? { ...prev, loadingCount: false, errorMsg: (err as Error).message } : prev
@@ -2126,28 +2181,44 @@ function TurnosProApp() {
 
   const confirmClearModal = async () => {
     if (!user || !clearModal) return;
-    const { teamId, scope: targetScope } = clearModal;
+    const { teamId, scope: targetScope, targetGroup } = clearModal;
     setClearModal(prev => (prev ? { ...prev, clearing: true, errorMsg: null } : prev));
 
     try {
-      const targetWeeks = targetScope === 'semana' ? [weekId] : monthRows.map(r => r.weekId);
+      const targetWeeksMeta =
+        targetScope === 'semana'
+          ? [{ weekId, weekStart }]
+          : monthRows.map(r => ({ weekId: r.weekId, weekStart: r.weekStart }));
+
+      const shouldDelete = (memberId: string, dayIndex: number, wStart: string) => {
+        if (targetScope === 'mes' && !isEntryInActiveMonth(wStart, dayIndex)) return false;
+        return entryMatchesClearGroup(teamId, memberId, targetGroup);
+      };
+
       if (user.isLocalDemo) {
         const teamWeeks = localStoreRef.current.entriesByTeamWeek[teamId] || {};
-        targetWeeks.forEach(wId => {
-          teamWeeks[wId] = [];
+        targetWeeksMeta.forEach(w => {
+          const list = teamWeeks[w.weekId] || [];
+          teamWeeks[w.weekId] = list.filter(e => !shouldDelete(e.memberId, e.dayIndex, w.weekStart));
         });
         syncLocalDemoToReact(weekId, monthRows);
         setClearModal(null);
         return;
       }
 
-      for (const wId of targetWeeks) {
+      for (const w of targetWeeksMeta) {
         const snap = await getDocs(
-          query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500))
+          query(entriesCol(user.uid, teamId, w.weekId), where('ownerId', '==', user.uid), limit(500))
         );
-        if (!snap.empty) {
+        const refsToDelete = snap.docs
+          .filter(d => {
+            const data = d.data() as Partial<ScheduleEntry>;
+            return shouldDelete(String(data.memberId || ''), Number(data.dayIndex ?? -1), w.weekStart);
+          })
+          .map(d => d.ref);
+        for (let i = 0; i < refsToDelete.length; i += 450) {
           const batch = writeBatch(db);
-          snap.docs.forEach(d => batch.delete(d.ref));
+          refsToDelete.slice(i, i + 450).forEach(ref => batch.delete(ref));
           await batch.commit();
         }
       }
@@ -2337,6 +2408,9 @@ function TurnosProApp() {
         const weekLockedAbsences = buildWeekLockedAbsencesFromPlans(ws, targetStart).filter(la =>
           memberMatchesGroup(la.memberId)
         );
+        const nextWeekLockedAbsences = buildWeekLockedAbsencesFromPlans(ws, addDays(targetStart, 7)).filter(la =>
+          memberMatchesGroup(la.memberId)
+        );
         totalAnnualVacDaysUsed += weekLockedAbsences.length;
 
         const vacSummaryByMember = new Map<string, string[]>();
@@ -2369,6 +2443,7 @@ function TurnosProApp() {
             chatHistory: ai.chatHistory,
             previousWeeks: rollingPrevWeeks.slice(-3),
             lockedAbsences: weekLockedAbsences,
+            nextWeekLockedAbsences,
             rotationStep: wIdx,
             totalWeeksToGenerate: totalWeeks,
             targetGroup,
@@ -3066,6 +3141,12 @@ function TurnosProApp() {
 
       const weekLockedMap = lockedAbsByWeek.get(row.weekId) || new Map<string, LockedAbsenceInput>();
       const weekLockedList = Array.from(weekLockedMap.values());
+      const nextRow = wIdx + 1 < targetRows.length ? targetRows[wIdx + 1] : null;
+      const nextWeekLockedList = nextRow
+        ? Array.from((lockedAbsByWeek.get(nextRow.weekId) || new Map<string, LockedAbsenceInput>()).values())
+        : buildWeekLockedAbsencesFromPlans(ws, addDays(row.weekStart, 7)).filter(
+            la => memberInTargetGroup(la.memberId) && !excludedAbsSet.has(`${la.memberId}::${la.shiftTypeId}`)
+          );
 
       const data = (await callScheduleApi(
         {
@@ -3080,6 +3161,7 @@ function TurnosProApp() {
           chatHistory: ai.chatHistory,
           previousWeeks: rollingPrevWeeks.slice(-3),
           lockedAbsences: weekLockedList,
+          nextWeekLockedAbsences: nextWeekLockedList,
           rotationStep: wIdx,
           totalWeeksToGenerate: targetRows.length,
           targetGroup,
@@ -3797,6 +3879,19 @@ function TurnosProApp() {
           team={teams.find(t => t.id === clearModal.teamId) || teams[0]}
           weekLabel={weekLabel}
           monthLabel={monthLabel}
+          hasPiscineros={(workspaces[clearModal.teamId]?.teamMembers || []).some(isPiscineroMember)}
+          onChangeTargetGroup={group =>
+            setClearModal(prev =>
+              prev
+                ? {
+                    ...prev,
+                    targetGroup: group,
+                    entryCount: prev.countsByGroup[group],
+                    confirmed: false,
+                  }
+                : prev
+            )
+          }
           onToggleConfirm={val =>
             setClearModal(prev => (prev ? { ...prev, confirmed: val } : prev))
           }

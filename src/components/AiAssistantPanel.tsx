@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { AiTeamState, PlanTargetGroup, RotationMode, RotationOptions, Team, TeamMember, WeeklySchedule } from '../types';
-import { DEFAULT_ROTATION_OPTIONS, isPiscineroMember, resolveGroupRules } from '../utils/dateAndShift';
+import { DEFAULT_ROTATION_OPTIONS, isPiscineroMember, isPiscinaLowSeasonActive, resolveGroupRules } from '../utils/dateAndShift';
 import { SsttRotationPreview } from './SsttRotationPreview';
+import { PiscinaLowSeasonPreview } from './PiscinaLowSeasonPreview';
 
 interface AiAssistantPanelProps {
   team: Team;
@@ -28,11 +29,13 @@ const ROT_LABELS: Record<RotationMode, string> = {
   weekly_same_shift: 'Mismo turno toda la semana + rotar semanas',
   balance_mixed: 'Equilibrar mañanas y tardes por días',
   fixed_shift_rotate_rest: 'Turnos fijos y rotar solo los descansos',
-  sstt_sat_fri_1t: 'Rotación SSTT Sáb–Vie (1 Tarde/día · Finde 2M+1T)',
+  sstt_sat_fri_1t: 'Rotación SSTT Sáb–Vie (7 días T seguidos · Finde 2M+1T)',
+  piscina_low_10_4: 'Piscina Temp. baja (10M + 4D · Cobertura FD)',
 };
 
 export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   team,
+  weekStart,
   weekLabel,
   activeMembers,
   currentSchedule,
@@ -167,7 +170,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                       onChange={e => onUpdateRotation({ rotationMode: e.target.value as RotationMode })}
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
                     >
-                      <option value="sstt_sat_fri_1t">Rotación SSTT Sáb–Vie (1 Tarde/día · Finde 2M+1T)</option>
+                      <option value="sstt_sat_fri_1t">Rotación SSTT Sáb–Vie (7 días T seguidos · Finde 2M+1T)</option>
                       <option value="auto">Automático (según tus instrucciones)</option>
                       <option value="weekly_same_shift">Rotación semanal (mismo turno toda la semana)</option>
                       <option value="balance_mixed">Equilibrio mixto por días (reparto diario de tardes)</option>
@@ -454,12 +457,30 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               <SsttRotationPreview compact />
             )}
 
+          {(effectiveTarget === 'piscina' || effectiveTarget === 'all') &&
+            piscinaMembersCount > 0 &&
+            isPiscinaLowSeasonActive(resolveGroupRules(rotOpts, 'piscina'), weekStart) && (() => {
+              const pRules = resolveGroupRules(rotOpts, 'piscina');
+              return (
+                <PiscinaLowSeasonPreview
+                  compact
+                  workDays={pRules.piscinaLowWorkDays ?? 10}
+                  restDays={pRules.piscinaLowRestDays ?? 4}
+                  coverShiftType={pRules.piscinaCoverShiftType || 'manana'}
+                  mainMemberName={activeMembers.find(m => m.id === pRules.piscinaMainMemberId)?.name}
+                  fdMemberName={activeMembers.find(m => m.id === pRules.piscinaFdMemberId)?.name}
+                />
+              );
+            })()}
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <span className="text-xs text-slate-500">
               {effectiveTarget === 'sstt'
-                ? 'Genera solo SSTT con tu plantilla Sáb–Vie (1 Tarde/día · Finde 2M+1T). Piscineros intactos.'
+                ? 'Genera solo SSTT: bloque obligatorio de 7 días T seguidos (Sáb→Vie) y finde 2M+1T. Piscineros intactos.'
                 : effectiveTarget === 'piscina'
-                ? 'Genera solo Piscineros con rotación semanal independiente. SSTT intacto.'
+                ? isPiscinaLowSeasonActive(resolveGroupRules(rotOpts, 'piscina'), weekStart)
+                  ? 'Temporada baja (Nov–Feb): 1 titular 10M + 4D y fijo discontinuo cubre esos 4 días. SSTT intacto.'
+                  : 'Temporada alta (Mar–Oct): rotación semanal independiente de Piscineros. SSTT intacto.'
                 : 'Aplica reglas separadas para SSTT y Piscineros.'}
             </span>
             <div className="flex flex-wrap items-center gap-2">

@@ -5,6 +5,7 @@ import {
   GroupRuleProfile,
   MemberModalState,
   MonthPickerState,
+  PiscinaSeason,
   PlanTargetGroup,
   RotationMode,
   RotationOptions,
@@ -17,6 +18,7 @@ import {
   TeamWorkspace,
 } from '../types';
 import { SsttRotationPreview } from './SsttRotationPreview';
+import { PiscinaLowSeasonPreview } from './PiscinaLowSeasonPreview';
 import {
   addDays,
   applyOverrides,
@@ -654,10 +656,43 @@ export const ClearScheduleModal: React.FC<{
   team: Team;
   weekLabel: string;
   monthLabel: string;
+  hasPiscineros: boolean;
+  onChangeTargetGroup: (group: PlanTargetGroup) => void;
   onToggleConfirm: (val: boolean) => void;
   onConfirmClear: () => void;
   onClose: () => void;
-}> = ({ modal, team, weekLabel, monthLabel, onToggleConfirm, onConfirmClear, onClose }) => {
+}> = ({
+  modal,
+  team,
+  weekLabel,
+  monthLabel,
+  hasPiscineros,
+  onChangeTargetGroup,
+  onToggleConfirm,
+  onConfirmClear,
+  onClose,
+}) => {
+  const groupLabel =
+    modal.targetGroup === 'sstt'
+      ? 'Solo SSTT'
+      : modal.targetGroup === 'piscina'
+      ? 'Solo Piscineros'
+      : 'Todo el equipo';
+  const groupActionHint =
+    modal.targetGroup === 'sstt'
+      ? ' Los turnos de Piscineros se mantendrán intactos.'
+      : modal.targetGroup === 'piscina'
+      ? ' Los turnos de SSTT se mantendrán intactos.'
+      : '';
+  const periodTitle = modal.scope === 'mes' ? 'Vaciar mes completo' : 'Vaciar semana';
+  const buttonLabel = modal.clearing
+    ? 'Vaciando...'
+    : modal.targetGroup === 'sstt'
+    ? 'Vaciar solo SSTT'
+    : modal.targetGroup === 'piscina'
+    ? 'Vaciar solo Piscineros'
+    : 'Vaciar cuadrante';
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
@@ -670,7 +705,7 @@ export const ClearScheduleModal: React.FC<{
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h3 className="text-base font-bold text-rose-700">
-              {modal.scope === 'mes' ? 'Vaciar mes completo' : 'Vaciar semana'}
+              {hasPiscineros ? `${periodTitle} · ${groupLabel}` : periodTitle}
             </h3>
             <p className="text-xs text-slate-500">
               {team.name} · {modal.scope === 'mes' ? monthLabel : weekLabel}
@@ -686,10 +721,47 @@ export const ClearScheduleModal: React.FC<{
         </div>
 
         <div className="p-5 space-y-4 text-xs">
+          {hasPiscineros && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-700">
+                ¿Qué colectivo quieres vaciar?
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([
+                  { id: 'sstt' as const, label: 'Solo SSTT', count: modal.countsByGroup.sstt },
+                  { id: 'piscina' as const, label: 'Solo Piscineros', count: modal.countsByGroup.piscina },
+                  { id: 'all' as const, label: 'Ambos', count: modal.countsByGroup.all },
+                ]).map(opt => {
+                  const active = modal.targetGroup === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={modal.clearing || modal.loadingCount}
+                      onClick={() => onChangeTargetGroup(opt.id)}
+                      className={`rounded-lg border px-2 py-2 text-center transition cursor-pointer disabled:opacity-60 ${
+                        active
+                          ? 'border-rose-500 bg-rose-50 text-rose-800 ring-1 ring-rose-400/50'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold leading-tight">{opt.label}</div>
+                      <div className="text-[10px] opacity-80 mt-0.5">
+                        {modal.loadingCount ? '...' : `${opt.count} turnos`}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-3 text-rose-900">
             {modal.loadingCount
               ? 'Contando asignaciones...'
-              : `Se eliminarán ${modal.entryCount} asignación(es) de este periodo. Las personas y tipos de turno se mantendrán intactos.`}
+              : `Se eliminarán ${modal.entryCount} asignación(es) de ${
+                  modal.scope === 'mes' ? `días de ${monthLabel}` : 'esta semana'
+                }.${groupActionHint} Las personas y tipos de turno se mantendrán intactos.`}
           </div>
 
           {modal.errorMsg && (
@@ -705,7 +777,9 @@ export const ClearScheduleModal: React.FC<{
               onChange={e => onToggleConfirm(e.target.checked)}
               className="rounded border-slate-300 text-rose-600"
             />
-            <span>Confirmo que quiero vaciar estas asignaciones</span>
+            <span>
+              Confirmo que quiero vaciar {modal.targetGroup === 'all' ? 'estas asignaciones' : `las asignaciones de ${groupLabel.toLowerCase()}`}
+            </span>
           </label>
 
           <div className="flex justify-end gap-2">
@@ -718,11 +792,11 @@ export const ClearScheduleModal: React.FC<{
             </button>
             <button
               type="button"
-              disabled={!modal.confirmed || modal.clearing || modal.loadingCount}
+              disabled={!modal.confirmed || modal.clearing || modal.loadingCount || modal.entryCount === 0}
               onClick={onConfirmClear}
               className="px-4 py-2 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
             >
-              {modal.clearing ? 'Vaciando...' : 'Vaciar cuadrante'}
+              {buttonLabel}
             </button>
           </div>
         </div>
@@ -2184,7 +2258,7 @@ export const MonthPlanModal: React.FC<{
                           }
                           className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
                         >
-                          <option value="sstt_sat_fri_1t">Rotación SSTT Sáb–Vie (1 Tarde/día · Finde 2M+1T)</option>
+                          <option value="sstt_sat_fri_1t">Rotación SSTT Sáb–Vie (7 días T seguidos · Finde 2M+1T)</option>
                           <option value="auto">Automático (según reglas e instrucciones)</option>
                           <option value="weekly_same_shift">Rotación semanal (mismo turno toda la semana)</option>
                           <option value="balance_mixed">Equilibrio mixto por días (reparto diario)</option>
@@ -2281,74 +2355,267 @@ export const MonthPlanModal: React.FC<{
                   </div>
                 ) : (
                   <div className="p-3.5 space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                          Rotación equipo Piscineros
-                        </label>
-                        <select
-                          disabled={busy}
-                          value={piscinaRules.rotationMode}
-                          onChange={e =>
-                            setPiscinaRules(prev => ({ ...prev, rotationMode: e.target.value as RotationMode }))
-                          }
-                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                        >
-                          <option value="weekly_same_shift">Rotación semanal entre turnos Piscina (M / MT / T / M6)</option>
-                          <option value="auto">Automático (según instrucciones de Piscina)</option>
-                          <option value="balance_mixed">Equilibrio mixto por días</option>
-                          <option value="fixed_shift_rotate_rest">Turnos fijos de Piscina y rotar descansos</option>
-                        </select>
-                      </div>
-                      <div className="text-[11px] text-cyan-900 bg-cyan-50/70 border border-cyan-200 rounded-lg px-2.5 py-1.5 flex items-center">
-                        <span>
-                          Rotación independiente para Piscineros ({piscinaMembers.map(m => m.name.split(' ')[0]).join(', ') || 'sin piscineros'}).
-                        </span>
-                      </div>
-                    </div>
+                    {(() => {
+                      const monthIso = `${chosenMonth.year}-${String(chosenMonth.month + 1).padStart(2, '0')}-15`;
+                      const autoIsLow = monthIso.endsWith('-11-15') || monthIso.endsWith('-12-15') || monthIso.endsWith('-01-15') || monthIso.endsWith('-02-15');
+                      const activeSeason = piscinaRules.piscinaSeason || 'auto';
+                      const effectiveLow =
+                        activeSeason === 'low' ||
+                        piscinaRules.rotationMode === 'piscina_low_10_4' ||
+                        (activeSeason === 'auto' && autoIsLow);
+                      const mainName = piscinaMembers.find(m => m.id === piscinaRules.piscinaMainMemberId)?.name;
+                      const fdName = piscinaMembers.find(m => m.id === piscinaRules.piscinaFdMemberId)?.name;
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                      {[
-                        { key: 'balanceTardes' as const, label: 'Equilibrar tardes / MT' },
-                        { key: 'consecutiveRestDays' as const, label: 'Libranzas seguidas' },
-                        { key: 'markRestWithFreeCode' as const, label: 'Marcar descansos (D/L)' },
-                        { key: 'balanceWeekends' as const, label: 'Equilibrar fines de semana' },
-                        { key: 'respectConstraints' as const, label: 'Respetar restricciones ficha' },
-                      ].map(opt => (
-                        <label
-                          key={opt.key}
-                          className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 cursor-pointer text-[11px]"
-                        >
-                          <input
-                            type="checkbox"
-                            disabled={busy}
-                            checked={Boolean(piscinaRules[opt.key])}
-                            onChange={e =>
-                              setPiscinaRules(prev => ({ ...prev, [opt.key]: e.target.checked }))
-                            }
-                            className="rounded border-slate-300 text-[#0e7490]"
-                          />
-                          <span className="font-medium text-slate-800">{opt.label}</span>
-                        </label>
-                      ))}
-                    </div>
+                      return (
+                        <>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                            {([
+                              { id: 'auto' as PiscinaSeason, label: 'Automática', sub: 'Nov–Feb baja · Mar–Oct alta' },
+                              { id: 'low' as PiscinaSeason, label: 'Temporada baja', sub: '10M + 4D · Cobertura FD' },
+                              { id: 'high' as PiscinaSeason, label: 'Temporada alta', sub: 'Rotación varios piscineros' },
+                            ]).map(opt => {
+                              const active = activeSeason === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    setPiscinaRules(prev => ({
+                                      ...prev,
+                                      piscinaSeason: opt.id,
+                                      rotationMode:
+                                        opt.id === 'low'
+                                          ? 'piscina_low_10_4'
+                                          : prev.rotationMode === 'piscina_low_10_4'
+                                          ? 'weekly_same_shift'
+                                          : prev.rotationMode,
+                                    }))
+                                  }
+                                  className={`rounded-lg border px-2.5 py-2 text-left transition cursor-pointer ${
+                                    active
+                                      ? 'border-[#0e7490] bg-cyan-50 text-[#0e7490] ring-1 ring-[#0e7490]/30'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <div className="text-[11px] font-bold leading-tight">{opt.label}</div>
+                                  <div className="text-[10px] opacity-80">{opt.sub}</div>
+                                </button>
+                              );
+                            })}
+                          </div>
 
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-semibold text-slate-700">
-                        Reglas específicas para Piscineros (opcional)
-                      </label>
-                      <textarea
-                        rows={2}
-                        maxLength={600}
-                        disabled={busy}
-                        value={piscinaRules.instructions}
-                        onChange={e =>
-                          setPiscinaRules(prev => ({ ...prev, instructions: e.target.value }))
-                        }
-                        placeholder="Ej.: Rotar M, MT, T y M6 por semanas. Fines de semana cubiertos rotando entre Lasheras, Alejandro, Frederic y Kevin..."
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-1.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0e7490]"
-                      />
-                    </div>
+                          <div className="rounded-xl border border-cyan-200 bg-cyan-50/40 p-3 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-cyan-950">
+                                Regla Temporada baja (Noviembre → Febrero)
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                  effectiveLow
+                                    ? 'bg-cyan-100 border-cyan-300 text-cyan-900'
+                                    : 'bg-slate-100 border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {effectiveLow ? `Activa en ${chosenLabel}` : `Inactiva en ${chosenLabel} (aplicará alta)`}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                  Días seguidos titular (M)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={20}
+                                  disabled={busy}
+                                  value={piscinaRules.piscinaLowWorkDays ?? 10}
+                                  onChange={e =>
+                                    setPiscinaRules(prev => ({
+                                      ...prev,
+                                      piscinaLowWorkDays: Math.max(1, Math.min(20, Number(e.target.value) || 10)),
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                  Días cobertura FD
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={10}
+                                  disabled={busy}
+                                  value={piscinaRules.piscinaLowRestDays ?? 4}
+                                  onChange={e =>
+                                    setPiscinaRules(prev => ({
+                                      ...prev,
+                                      piscinaLowRestDays: Math.max(1, Math.min(10, Number(e.target.value) || 4)),
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                  Turno en temp. baja
+                                </label>
+                                <div className="w-full rounded-lg border border-cyan-200 bg-cyan-100/70 px-2 py-1 text-xs font-bold text-cyan-950">
+                                  Solo Mañana (PM)
+                                </div>
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                  Inicio ciclo (opcional)
+                                </label>
+                                <input
+                                  type="date"
+                                  disabled={busy}
+                                  value={piscinaRules.piscinaCycleAnchorDate || ''}
+                                  onChange={e =>
+                                    setPiscinaRules(prev => ({
+                                      ...prev,
+                                      piscinaCycleAnchorDate: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                  Piscinero titular (10 días seguidos)
+                                </label>
+                                <select
+                                  disabled={busy}
+                                  value={piscinaRules.piscinaMainMemberId || ''}
+                                  onChange={e =>
+                                    setPiscinaRules(prev => ({ ...prev, piscinaMainMemberId: e.target.value }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800"
+                                >
+                                  <option value="">Automático (titular disponible)</option>
+                                  {piscinaMembers.map(m => (
+                                    <option key={m.id} value={m.id}>
+                                      {m.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                  Fijo discontinuo (cubre solo {piscinaRules.piscinaLowRestDays ?? 4} días)
+                                </label>
+                                <select
+                                  disabled={busy}
+                                  value={piscinaRules.piscinaFdMemberId || ''}
+                                  onChange={e =>
+                                    setPiscinaRules(prev => ({ ...prev, piscinaFdMemberId: e.target.value }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800"
+                                >
+                                  <option value="">Automático (FD / cobertura)</option>
+                                  {piscinaMembers.map(m => (
+                                    <option key={m.id} value={m.id}>
+                                      {m.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            <PiscinaLowSeasonPreview
+                              workDays={piscinaRules.piscinaLowWorkDays ?? 10}
+                              restDays={piscinaRules.piscinaLowRestDays ?? 4}
+                              coverShiftType={piscinaRules.piscinaCoverShiftType || 'manana'}
+                              mainMemberName={mainName}
+                              fdMemberName={fdName}
+                            />
+                          </div>
+
+                          <div className="space-y-2 border-t border-slate-200 pt-2.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <div>
+                                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                  Regla Temporada alta (Marzo → Octubre)
+                                </label>
+                                <select
+                                  disabled={busy}
+                                  value={
+                                    piscinaRules.rotationMode === 'piscina_low_10_4'
+                                      ? 'weekly_same_shift'
+                                      : piscinaRules.rotationMode
+                                  }
+                                  onChange={e =>
+                                    setPiscinaRules(prev => ({ ...prev, rotationMode: e.target.value as RotationMode }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                                >
+                                  <option value="weekly_same_shift">Rotación semanal entre turnos Piscina (M / MT / T / M6)</option>
+                                  <option value="auto">Automático (según instrucciones de Piscina)</option>
+                                  <option value="balance_mixed">Equilibrio mixto por días</option>
+                                  <option value="fixed_shift_rotate_rest">Turnos fijos de Piscina y rotar descansos</option>
+                                </select>
+                              </div>
+                              <div className="text-[11px] text-cyan-900 bg-cyan-50/70 border border-cyan-200 rounded-lg px-2.5 py-1.5 flex items-center">
+                                <span>
+                                  Piscineros ({piscinaMembers.map(m => m.name.split(' ')[0]).join(', ') || 'sin piscineros'}).
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                              {[
+                                { key: 'balanceTardes' as const, label: 'Equilibrar tardes / MT' },
+                                { key: 'consecutiveRestDays' as const, label: 'Libranzas seguidas' },
+                                { key: 'markRestWithFreeCode' as const, label: 'Marcar descansos (D/L)' },
+                                { key: 'balanceWeekends' as const, label: 'Equilibrar fines de semana' },
+                                { key: 'respectConstraints' as const, label: 'Respetar restricciones ficha' },
+                              ].map(opt => (
+                                <label
+                                  key={opt.key}
+                                  className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 cursor-pointer text-[11px]"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={busy}
+                                    checked={Boolean(piscinaRules[opt.key])}
+                                    onChange={e =>
+                                      setPiscinaRules(prev => ({ ...prev, [opt.key]: e.target.checked }))
+                                    }
+                                    className="rounded border-slate-300 text-[#0e7490]"
+                                  />
+                                  <span className="font-medium text-slate-800">{opt.label}</span>
+                                </label>
+                              ))}
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="block text-[11px] font-semibold text-slate-700">
+                                Reglas específicas para Piscineros (opcional)
+                              </label>
+                              <textarea
+                                rows={2}
+                                maxLength={600}
+                                disabled={busy}
+                                value={piscinaRules.instructions}
+                                onChange={e =>
+                                  setPiscinaRules(prev => ({ ...prev, instructions: e.target.value }))
+                                }
+                                placeholder="Ej.: Rotar M, MT, T y M6 por semanas. Fines de semana cubiertos rotando entre Lasheras, Alejandro, Frederic y Kevin..."
+                                className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-1.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0e7490]"
+                              />
+                            </div>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
               </div>

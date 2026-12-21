@@ -126,7 +126,50 @@ export const DEFAULT_PISCINA_RULES: import('../types').GroupRuleProfile = {
   consecutiveRestDays: true,
   markRestWithFreeCode: true,
   instructions: '',
+  piscinaSeason: 'auto',
+  piscinaLowWorkDays: 10,
+  piscinaLowRestDays: 4,
+  piscinaCoverShiftType: 'manana',
+  piscinaMainMemberId: '',
+  piscinaFdMemberId: '',
+  piscinaCycleAnchorDate: '',
 };
+
+/** Low season for Piscineros runs from November through February (months 10, 11, 0, 1). */
+export function isPiscinaLowSeasonDate(isoDate: string): boolean {
+  const parts = String(isoDate || '').split('-');
+  if (parts.length < 2) return false;
+  const month1 = Number(parts[1]);
+  if (!Number.isFinite(month1) || month1 < 1 || month1 > 12) return false;
+  return month1 === 11 || month1 === 12 || month1 === 1 || month1 === 2;
+}
+
+/** Determines whether low-season 10+4 Piscina rule applies for the given week (using Thursday to match the majority month). */
+export function isPiscinaLowSeasonActive(
+  profile: import('../types').GroupRuleProfile | undefined,
+  weekStartIso: string
+): boolean {
+  if (!profile) return false;
+  if (profile.piscinaSeason === 'high') return false;
+  if (profile.piscinaSeason === 'low' || profile.rotationMode === 'piscina_low_10_4') return true;
+  // Auto: Nov–Feb based on mid-week (Thursday = weekStart + 3)
+  const midWeekIso = /^\d{4}-\d{2}-\d{2}$/.test(weekStartIso) ? addDays(weekStartIso, 3) : weekStartIso;
+  return isPiscinaLowSeasonDate(midWeekIso);
+}
+
+/** Detects whether a pool worker is typically the fijo discontinuo / weekend coverage role. */
+export function isFdPiscineroMember(member: TeamMember): boolean {
+  const txt = `${member.role || ''} ${member.notes || ''}`
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return (
+    txt.includes('fijo discontinuo') ||
+    txt.includes('cobertura') ||
+    /\bfd\b/.test(txt) ||
+    txt.includes('fines de semana')
+  );
+}
 
 export const DEFAULT_ROTATION_OPTIONS: RotationOptions = {
   rotationMode: 'auto',
@@ -602,9 +645,10 @@ export function classifyShiftPeriod(shift?: ShiftType | null): 'manana' | 'tarde
   if (isAbsenceShift(shift)) return 'absence';
   const n = String(shift.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
   const c = String(shift.code || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-  if (shift.hasNightHours || n.includes('noche') || c === 'n' || c === 'noc') return 'noche';
+  if (n.includes('noche') || c === 'n' || c === 'noc') return 'noche';
   if (n.includes('tarde') || c === 't' || c === 'tar') return 'tarde';
   if (n.includes('manana') || c === 'm' || c === 'man') return 'manana';
+  if (shift.hasNightHours) return 'noche';
   const mins = parseTimeMinutes(shift.startTime);
   if (mins !== null) {
     if (mins >= 21 * 60 || mins < 5 * 60) return 'noche';
