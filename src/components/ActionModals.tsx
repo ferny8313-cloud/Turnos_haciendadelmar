@@ -2006,6 +2006,7 @@ export const MonthPlanModal: React.FC<{
                           }
                           className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
                         >
+                          <option value="sstt_sat_fri_1t">Rotación SSTT Sáb–Vie (1 Tarde/día · Finde 2M+1T)</option>
                           <option value="auto">Automático (según reglas e instrucciones)</option>
                           <option value="weekly_same_shift">Rotación semanal (mismo turno toda la semana)</option>
                           <option value="balance_mixed">Equilibrio mixto por días (reparto diario)</option>
@@ -2018,6 +2019,20 @@ export const MonthPlanModal: React.FC<{
                         </span>
                       </div>
                     </div>
+
+                    {ssttRules.rotationMode === 'sstt_sat_fri_1t' && (
+                      <div className="rounded-lg border border-[#006356]/30 bg-[#edf3f1]/80 px-3 py-2 text-[11px] text-[#004d43] space-y-1">
+                        <div className="font-bold">
+                          Pauta SSTT activa (Sábado → Viernes · 1 Tarde/día · Finde siempre 2M + 1T):
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-0.5 text-[10.5px] font-medium">
+                          <span>• 1 técnico: <strong className="font-mono">M M M D D T T</strong> (arranca T el sábado)</span>
+                          <span>• 1 técnico: <strong className="font-mono">T T T T T D D</strong> (continúa T lun–vie)</span>
+                          <span>• 2 técnicos: <strong className="font-mono">M M M D D M M</strong> (cubren M finde, libran J–V)</span>
+                          <span>• Resto equipo: <strong className="font-mono">M M M M M D D</strong> (equilibrando tardes y findes)</span>
+                        </div>
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                       {[

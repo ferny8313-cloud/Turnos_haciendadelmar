@@ -213,6 +213,7 @@ class AppErrorBoundary extends Component<
 }
 
 const ROTATION_STORAGE_PREFIX = 'turnospro_rotation_v2_';
+const SSTT_SATFRI_MIGRATION_PREFIX = 'turnospro_sstt_satfri_migrated_v1_';
 
 function loadSavedRotationOptions(teamId: string): RotationOptions {
   const base: RotationOptions = {
@@ -226,13 +227,23 @@ function loadSavedRotationOptions(teamId: string): RotationOptions {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<RotationOptions>;
       if (parsed && typeof parsed === 'object') {
+        const mergedSstt = parsed.ssttRules ? { ...base.ssttRules!, ...parsed.ssttRules } : base.ssttRules;
+        const migrationKey = `${SSTT_SATFRI_MIGRATION_PREFIX}${teamId}`;
+        if (mergedSstt && !localStorage.getItem(migrationKey)) {
+          if (mergedSstt.rotationMode === 'auto') {
+            mergedSstt.rotationMode = 'sstt_sat_fri_1t';
+            mergedSstt.balanceWeekends = true;
+            mergedSstt.balanceTardes = true;
+          }
+          localStorage.setItem(migrationKey, '1');
+        }
         return {
           ...base,
           ...parsed,
           excludeFromTardesMemberIds: Array.isArray(parsed.excludeFromTardesMemberIds)
             ? parsed.excludeFromTardesMemberIds
             : base.excludeFromTardesMemberIds,
-          ssttRules: parsed.ssttRules ? { ...base.ssttRules!, ...parsed.ssttRules } : base.ssttRules,
+          ssttRules: mergedSstt,
           piscinaRules: parsed.piscinaRules ? { ...base.piscinaRules!, ...parsed.piscinaRules } : base.piscinaRules,
         };
       }

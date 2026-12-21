@@ -26,6 +26,7 @@ const ROT_LABELS: Record<RotationMode, string> = {
   weekly_same_shift: 'Mismo turno toda la semana + rotar semanas',
   balance_mixed: 'Equilibrar mañanas y tardes por días',
   fixed_shift_rotate_rest: 'Turnos fijos y rotar solo los descansos',
+  sstt_sat_fri_1t: 'Rotación SSTT Sáb–Vie (1 Tarde/día · Finde 2M+1T)',
 };
 
 export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
@@ -157,6 +158,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                       onChange={e => onUpdateRotation({ rotationMode: e.target.value as RotationMode })}
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
                     >
+                      <option value="sstt_sat_fri_1t">Rotación SSTT Sáb–Vie (1 Tarde/día · Finde 2M+1T)</option>
                       <option value="auto">Automático (según tus instrucciones)</option>
                       <option value="weekly_same_shift">Rotación semanal (mismo turno toda la semana)</option>
                       <option value="balance_mixed">Equilibrio mixto por días (reparto diario de tardes)</option>

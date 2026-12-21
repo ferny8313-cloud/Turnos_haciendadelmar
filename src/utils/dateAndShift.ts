@@ -105,13 +105,13 @@ export const SSTT_MEMBERS: Array<Omit<TeamMember, 'ownerId'>> = [
 ];
 
 export const DEFAULT_SSTT_RULES: import('../types').GroupRuleProfile = {
-  rotationMode: 'auto',
+  rotationMode: 'sstt_sat_fri_1t',
   balanceTardes: true,
-  balanceMorningNight: true,
-  balanceWeekends: false,
+  balanceMorningNight: false,
+  balanceWeekends: true,
   respectConstraints: true,
   avoidNightToMorning: true,
-  consecutiveRestDays: false,
+  consecutiveRestDays: true,
   markRestWithFreeCode: true,
   instructions: '',
 };

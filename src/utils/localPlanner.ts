@@ -417,7 +417,411 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
   const ssttCfg = buildGroupSettings(ssttProfile);
   const piscinaCfg = buildGroupSettings(piscinaProfile);
 
-  const memberPlans = orderedMembers.map(member => {
+  const ssttWorkShifts = workShifts.filter(s => !s.id.startsWith('piscina_'));
+  const ssttMorningShift =
+    ssttWorkShifts.find(s => s.id === 'turno_manana') ||
+    ssttWorkShifts.find(s => normPlannerText(s.code) === 'm') ||
+    ssttWorkShifts.find(s => classifyShiftPeriod(s) === 'manana');
+  const ssttAfternoonShift =
+    ssttWorkShifts.find(s => s.id === 'turno_tarde') ||
+    ssttWorkShifts.find(s => normPlannerText(s.code) === 't') ||
+    ssttWorkShifts.find(s => classifyShiftPeriod(s) === 'tarde');
+
+  const ssttPromptNorm = normPlannerText([sharedContextText, ssttProfile.instructions].filter(Boolean).join('\n'));
+  const useSsttSatFriPattern =
+    ssttGroup.length > 0 &&
+    Boolean(ssttMorningShift) &&
+    Boolean(ssttAfternoonShift) &&
+    (ssttProfile.rotationMode === 'sstt_sat_fri_1t' ||
+      (ssttProfile.rotationMode === 'auto' &&
+        (ssttPromptNorm.includes('sabado a viernes') ||
+          ssttPromptNorm.includes('una persona la tarde') ||
+          ssttPromptNorm.includes('1 persona la tarde') ||
+          ssttPromptNorm.includes('2 de manana y 1 de tarde') ||
+          ssttPromptNorm.includes('2 personas turno de manana'))));
+
+  const assignments: Array<{
+    dayIndex: number;
+    shiftTypeId: string;
+    memberId: string;
+    memberName: string;
+    note: string;
+  }> = [];
+  const summaryLines: string[] = [];
+  const warnings: string[] = [];
+  let ssttHandledBySatFri = false;
+
+  if (useSsttSatFriPattern && ssttMorningShift && ssttAfternoonShift) {
+    ssttHandledBySatFri = true;
+    const M = ssttMorningShift;
+    const T = ssttAfternoonShift;
+    const orderedSstt = [...ssttGroup].sort((a, b) => {
+      const sa = Number(a.sortOrder ?? 999);
+      const sb = Number(b.sortOrder ?? 999);
+      if (sa !== sb) return sa - sb;
+      return String(a.name).localeCompare(String(b.name), 'es');
+    });
+
+    const isUnavailable = (m: TeamMember, d: number) => {
+      if (!ssttProfile.respectConstraints) return false;
+      const u = (m.unavailableDays || []).map(k => dayKeyToIndex[k]);
+      return u.includes(d);
+    };
+    const isLockedAbs = (mId: string, d: number) => lockedAbsences.has(`${mId}::${d}`);
+    const isAvailable = (m: TeamMember, d: number) =>
+      !isLockedAbs(m.id, d) && !isUnavailable(m, d) && !(memberLockedRest.get(m.id)?.has(d));
+
+    const fixedMorningMembers: TeamMember[] = [];
+    const pool: TeamMember[] = [];
+
+    orderedSstt.forEach(m => {
+      const roleNorm = normPlannerText(m.role || '');
+      const isLead = roleNorm.includes('responsable') || roleNorm.includes('encargad');
+      const allowed = ssttProfile.respectConstraints ? getAllowedShiftsForMember(m, workShifts) : workShifts;
+      const canDoTarde = allowed.some(s => s.id === T.id);
+      const lockedWork = memberLockedWorkShift.get(m.id);
+      const lockedNonTarde = Boolean(lockedWork && lockedWork.id !== T.id);
+      if (excludeTardeSet.has(m.id) || lockedNonTarde || !canDoTarde || (isLead && !ssttPromptNorm.includes('responsable en tarde'))) {
+        fixedMorningMembers.push(m);
+      } else {
+        pool.push(m);
+      }
+    });
+
+    // Previous week telemetry strictly for SSTT pool
+    const prevSatSunT = new Set<string>();
+    const prevWeekdayT = new Set<string>();
+    const prevWeekendWorkers = new Set<string>();
+    if (prevWeek && Array.isArray(prevWeek.entries)) {
+      prevWeek.entries.forEach(e => {
+        const m = pool.find(
+          x => (e.memberId && x.id === e.memberId) || normPlannerText(x.name) === normPlannerText(e.memberName)
+        );
+        if (!m) return;
+        const sh =
+          (e.shiftTypeId ? shiftById.get(e.shiftTypeId) : undefined) ||
+          workShifts.find(s => normPlannerText(s.name) === normPlannerText(e.shiftName));
+        if (!sh || isAbsenceShift(sh)) return;
+        const d = Number(e.dayIndex);
+        if (d === 5 || d === 6) prevWeekendWorkers.add(m.id);
+        if (sh.id === T.id || classifyShiftPeriod(sh) === 'tarde') {
+          if (d === 5 || d === 6) prevSatSunT.add(m.id);
+          else if (d >= 0 && d <= 4) prevWeekdayT.add(m.id);
+        }
+      });
+    }
+
+    const n = pool.length;
+    const step = Number(payload.rotationStep || 0);
+    const hasWeekdayAvail = (m: TeamMember) => [0, 1, 2, 3, 4].some(d => isAvailable(m, d));
+    const hasBothWeekendAvail = (m: TeamMember) => isAvailable(m, 5) && isAvailable(m, 6);
+    const hasAnyWeekendAvail = (m: TeamMember) => isAvailable(m, 5) || isAvailable(m, 6);
+
+    const cyclicBackDist = (fromIdx: number, candIdx: number) => (fromIdx - candIdx + Math.max(1, n)) % Math.max(1, n);
+    const cyclicFwdDist = (fromIdx: number, candIdx: number) => (candIdx - fromIdx + Math.max(1, n)) % Math.max(1, n);
+
+    let row3Member: TeamMember | null = null;
+    let row2Member: TeamMember | null = null;
+    let row4Member: TeamMember | null = null;
+    let row6Member: TeamMember | null = null;
+
+    if (n > 0) {
+      // Step A: Row 3 (L–V T, S–D D) — continue Sat–Sun T from previous week!
+      if (prevWeek) {
+        const contCandidates = pool.filter(m => prevSatSunT.has(m.id) && hasWeekdayAvail(m));
+        if (contCandidates.length > 0) {
+          row3Member = contCandidates[0];
+        } else {
+          const fallback3 = pool
+            .filter(m => hasWeekdayAvail(m))
+            .sort((a, b) => {
+              const pA = prevWeekdayT.has(a.id) ? 1 : 0;
+              const pB = prevWeekdayT.has(b.id) ? 1 : 0;
+              if (pA !== pB) return pA - pB;
+              return (histTardes.get(a.id) || 0) - (histTardes.get(b.id) || 0);
+            });
+          row3Member = fallback3[0] || null;
+        }
+      } else {
+        // First week: mirror screenshot rows 1..8 (idx 2 = Row 3, idx 1 = Row 2, idx 3 = Row 4, idx 5 = Row 6)
+        const baseIdx = n >= 3 ? ((2 - step) % n + n) % n : 0;
+        const orderedFromBase = pool.map((_, offset) => pool[(baseIdx + offset) % n]);
+        row3Member = orderedFromBase.find(hasWeekdayAvail) || null;
+      }
+
+      const row3Idx = row3Member ? pool.findIndex(m => m.id === row3Member!.id) : 0;
+
+      // Step B: Row 2 (L–X M, J–V D, S–D T) — starts next Sat–Fri Tarde block!
+      const row2Pool = pool.filter(m => m.id !== row3Member?.id);
+      const row2Both = row2Pool.filter(hasBothWeekendAvail);
+      const row2Cands = row2Both.length > 0 ? row2Both : row2Pool.filter(hasAnyWeekendAvail);
+      if (row2Cands.length > 0) {
+        if (!prevWeek) {
+          row2Cands.sort((a, b) =>
+            cyclicBackDist(row3Idx, pool.findIndex(m => m.id === a.id)) -
+            cyclicBackDist(row3Idx, pool.findIndex(m => m.id === b.id))
+          );
+        } else {
+          row2Cands.sort((a, b) => {
+            const wkA = prevWeekendWorkers.has(a.id) ? 1 : 0;
+            const wkB = prevWeekendWorkers.has(b.id) ? 1 : 0;
+            if (wkA !== wkB) return wkA - wkB;
+            const wtA = prevWeekdayT.has(a.id) ? 1 : 0;
+            const wtB = prevWeekdayT.has(b.id) ? 1 : 0;
+            if (wtA !== wtB) return wtA - wtB;
+            const stA = prevSatSunT.has(a.id) ? 1 : 0;
+            const stB = prevSatSunT.has(b.id) ? 1 : 0;
+            if (stA !== stB) return stA - stB;
+            const htDiff = (histTardes.get(a.id) || 0) - (histTardes.get(b.id) || 0);
+            if (htDiff !== 0) return htDiff;
+            const hwDiff = (histWeekends.get(a.id) || 0) - (histWeekends.get(b.id) || 0);
+            if (hwDiff !== 0) return hwDiff;
+            return (
+              cyclicBackDist(row3Idx, pool.findIndex(m => m.id === a.id)) -
+              cyclicBackDist(row3Idx, pool.findIndex(m => m.id === b.id))
+            );
+          });
+        }
+        row2Member = row2Cands[0];
+      }
+
+      // Step C: Row 4 & Row 6 (L–X M, J–V D, S–D M) — 2 morning techs for weekend!
+      const wkPool = pool.filter(m => m.id !== row3Member?.id && m.id !== row2Member?.id);
+      const wkBoth = wkPool.filter(hasBothWeekendAvail);
+      const wkAny = wkPool.filter(hasAnyWeekendAvail);
+      const wkOrdered = [...wkBoth, ...wkAny.filter(m => !wkBoth.some(b => b.id === m.id))];
+
+      if (!prevWeek) {
+        const preferredTargets = n >= 6 ? [1, 3] : [1, 2];
+        const chosenIds = new Set<string>();
+        preferredTargets.forEach(rel => {
+          const targetIdx = (row3Idx + rel) % n;
+          const exact = wkBoth.find(m => pool.findIndex(x => x.id === m.id) === targetIdx && !chosenIds.has(m.id));
+          if (exact) chosenIds.add(exact.id);
+        });
+        const remaining = wkOrdered.filter(m => !chosenIds.has(m.id));
+        const finalWk = [
+          ...Array.from(chosenIds).map(id => pool.find(m => m.id === id)!),
+          ...remaining,
+        ];
+        row4Member = finalWk[0] || null;
+        row6Member = finalWk[1] || null;
+      } else {
+        // Reserve the next-in-line tech for Tarde (lowest cumulative tardes) off weekend M when surplus staff exist
+        const reserveCandidates = wkBoth
+          .filter(m => !prevWeekdayT.has(m.id) && !prevSatSunT.has(m.id))
+          .sort((a, b) => {
+            const htDiff = (histTardes.get(a.id) || 0) - (histTardes.get(b.id) || 0);
+            if (htDiff !== 0) return htDiff;
+            return (
+              cyclicBackDist(pool.findIndex(m => m.id === row2Member?.id) || row3Idx, pool.findIndex(m => m.id === a.id)) -
+              cyclicBackDist(pool.findIndex(m => m.id === row2Member?.id) || row3Idx, pool.findIndex(m => m.id === b.id))
+            );
+          });
+        const nonPrevWkndBothCount = wkBoth.filter(m => !prevWeekendWorkers.has(m.id)).length;
+        const reservedForNextTId =
+          nonPrevWkndBothCount >= 3 && reserveCandidates.length > 0 ? reserveCandidates[0].id : null;
+
+        wkOrdered.sort((a, b) => {
+          const bothA = hasBothWeekendAvail(a) ? 0 : 1;
+          const bothB = hasBothWeekendAvail(b) ? 0 : 1;
+          if (bothA !== bothB) return bothA - bothB;
+          const wkA = prevWeekendWorkers.has(a.id) ? 1 : 0;
+          const wkB = prevWeekendWorkers.has(b.id) ? 1 : 0;
+          if (wkA !== wkB) return wkA - wkB;
+          const resA = a.id === reservedForNextTId ? 1 : 0;
+          const resB = b.id === reservedForNextTId ? 1 : 0;
+          if (resA !== resB) return resA - resB;
+          const hwDiff = (histWeekends.get(a.id) || 0) - (histWeekends.get(b.id) || 0);
+          if (hwDiff !== 0) return hwDiff;
+          const htDiff = (histTardes.get(b.id) || 0) - (histTardes.get(a.id) || 0);
+          if (htDiff !== 0) return htDiff;
+          return (
+            cyclicFwdDist(row3Idx, pool.findIndex(m => m.id === a.id)) -
+            cyclicFwdDist(row3Idx, pool.findIndex(m => m.id === b.id))
+          );
+        });
+        row4Member = wkOrdered[0] || null;
+        row6Member = wkOrdered[1] || null;
+      }
+    }
+
+    // Step D: Build editable cell matrix for SSTT ('abs' | 'rest' | 'M' | 'T')
+    type CellKind = 'abs' | 'rest' | 'M' | 'T';
+    const grid = new Map<string, CellKind[]>();
+    const maxWMap = new Map<string, number>();
+
+    const initRow = (m: TeamMember, pattern: CellKind[]) => {
+      const row: CellKind[] = [];
+      let lockedCount = 0;
+      for (let d = 0; d < 7; d++) {
+        if (isLockedAbs(m.id, d)) {
+          row.push('abs');
+          lockedCount += 1;
+        } else if (isUnavailable(m, d) || memberLockedRest.get(m.id)?.has(d)) {
+          row.push('rest');
+        } else {
+          row.push(pattern[d]);
+        }
+      }
+      const baseMaxW = ssttProfile.respectConstraints ? Math.max(1, Math.min(7, Number(m.maxWeeklyShifts || 5))) : 5;
+      maxWMap.set(m.id, Math.min(baseMaxW, Math.max(0, 7 - lockedCount)));
+      grid.set(m.id, row);
+    };
+
+    fixedMorningMembers.forEach(m => {
+      initRow(m, ['M', 'M', 'M', 'M', 'M', 'rest', 'rest']);
+    });
+
+    pool.forEach(m => {
+      if (row3Member && m.id === row3Member.id) {
+        initRow(m, ['T', 'T', 'T', 'T', 'T', 'rest', 'rest']);
+      } else if (row2Member && m.id === row2Member.id) {
+        initRow(m, ['M', 'M', 'M', 'rest', 'rest', 'T', 'T']);
+      } else if ((row4Member && m.id === row4Member.id) || (row6Member && m.id === row6Member.id)) {
+        initRow(m, ['M', 'M', 'M', 'rest', 'rest', 'M', 'M']);
+      } else {
+        initRow(m, ['M', 'M', 'M', 'M', 'M', 'rest', 'rest']);
+      }
+    });
+
+    const countWorked = (mId: string) =>
+      (grid.get(mId) || []).filter(c => c === 'M' || c === 'T').length;
+    const countKind = (d: number, kind: 'M' | 'T', includeFixed = true) => {
+      let c = 0;
+      const list = includeFixed ? orderedSstt : pool;
+      list.forEach(m => {
+        if (grid.get(m.id)?.[d] === kind) c += 1;
+      });
+      return c;
+    };
+    const countTWeek = (mId: string) => (grid.get(mId) || []).filter(c => c === 'T').length;
+
+    // Step E1: Repair pass — guarantee exactly 1 T per day (0..6)
+    for (let d = 0; d < 7; d++) {
+      let tCount = countKind(d, 'T');
+      if (tCount === 0) {
+        const mCands = pool
+          .filter(m => grid.get(m.id)?.[d] === 'M')
+          .sort((a, b) => {
+            const adjA = (d > 0 && grid.get(a.id)?.[d - 1] === 'T') || (d < 6 && grid.get(a.id)?.[d + 1] === 'T') ? 0 : 1;
+            const adjB = (d > 0 && grid.get(b.id)?.[d - 1] === 'T') || (d < 6 && grid.get(b.id)?.[d + 1] === 'T') ? 0 : 1;
+            if (adjA !== adjB) return adjA - adjB;
+            return (histTardes.get(a.id) || 0) + countTWeek(a.id) - ((histTardes.get(b.id) || 0) + countTWeek(b.id));
+          });
+        if (mCands.length > 0) {
+          grid.get(mCands[0].id)![d] = 'T';
+          tCount = 1;
+        } else {
+          const restCands = pool
+            .filter(m => grid.get(m.id)?.[d] === 'rest' && isAvailable(m, d))
+            .sort((a, b) => countWorked(a.id) - countWorked(b.id));
+          if (restCands.length > 0) {
+            const chosen = restCands[0];
+            grid.get(chosen.id)![d] = 'T';
+            if (countWorked(chosen.id) > (maxWMap.get(chosen.id) || 5)) {
+              const dropDay = [3, 4, 2, 1, 0].find(wd => wd !== d && grid.get(chosen.id)?.[wd] === 'M' && countKind(wd, 'M') > 2);
+              if (dropDay !== undefined) grid.get(chosen.id)![dropDay] = 'rest';
+            }
+            tCount = 1;
+          }
+        }
+      } else if (tCount > 1) {
+        const tMembers = orderedSstt.filter(m => grid.get(m.id)?.[d] === 'T');
+        const primaryId = d >= 5 ? row2Member?.id : row3Member?.id;
+        tMembers.sort((a, b) => (a.id === primaryId ? -1 : b.id === primaryId ? 1 : 0));
+        for (let k = 1; k < tMembers.length; k++) {
+          grid.get(tMembers[k].id)![d] = 'M';
+        }
+      }
+    }
+
+    // Step E2: Repair pass — guarantee at least 2 M on Saturday & Sunday (5, 6)
+    [5, 6].forEach(d => {
+      while (countKind(d, 'M') < 2) {
+        const restCands = pool
+          .filter(m => grid.get(m.id)?.[d] === 'rest' && isAvailable(m, d) && m.id !== row3Member?.id)
+          .sort((a, b) => {
+            const wkA = prevWeekendWorkers.has(a.id) ? 1 : 0;
+            const wkB = prevWeekendWorkers.has(b.id) ? 1 : 0;
+            if (wkA !== wkB) return wkA - wkB;
+            const hwDiff = (histWeekends.get(a.id) || 0) - (histWeekends.get(b.id) || 0);
+            if (hwDiff !== 0) return hwDiff;
+            return countWorked(a.id) - countWorked(b.id);
+          });
+        const cand = restCands[0];
+        if (!cand) break;
+        const row = grid.get(cand.id)!;
+        row[d] = 'M';
+        if (countWorked(cand.id) > (maxWMap.get(cand.id) || 5)) {
+          const dropDay = [3, 4, 2, 1, 0].find(wd => row[wd] === 'M' && countKind(wd, 'M') > 2);
+          if (dropDay !== undefined) row[dropDay] = 'rest';
+        }
+      }
+    });
+
+    // Step E3: Repair pass — guarantee at least 2 M on weekdays (0..4)
+    [0, 1, 2, 3, 4].forEach(d => {
+      while (countKind(d, 'M') < 2) {
+        const cand = pool
+          .filter(m => grid.get(m.id)?.[d] === 'rest' && isAvailable(m, d))
+          .sort((a, b) => countWorked(a.id) - countWorked(b.id))[0];
+        if (!cand) break;
+        const row = grid.get(cand.id)!;
+        row[d] = 'M';
+        if (countWorked(cand.id) > (maxWMap.get(cand.id) || 5)) {
+          const dropDay = [3, 4, 2, 1, 0].find(wd => wd !== d && row[wd] === 'M' && countKind(wd, 'M') > 2);
+          if (dropDay !== undefined) row[dropDay] = 'rest';
+        }
+      }
+    });
+
+    // Emit SSTT assignments and build summary
+    const tardeSatSunName = row2Member?.name || 'sin cubrir';
+    const tardeMonFriName = row3Member?.name || 'sin cubrir';
+    const wkMNames = [row4Member?.name, row6Member?.name].filter(Boolean).join(', ');
+    summaryLines.push(
+      `SSTT (Sáb→Vie): Tarde L-V ${tardeMonFriName} · S-D ${tardeSatSunName} · Finde M: ${wkMNames || '—'}`
+    );
+
+    orderedSstt.forEach(m => {
+      const row = grid.get(m.id)!;
+      const lockedW = memberLockedWorkShift.get(m.id);
+      for (let d = 0; d < 7; d++) {
+        const absId = lockedAbsences.get(`${m.id}::${d}`);
+        if (absId || row[d] === 'abs') {
+          if (absId) {
+            assignments.push({ dayIndex: d, shiftTypeId: absId, memberId: m.id, memberName: m.name, note: '' });
+          }
+          continue;
+        }
+        if (row[d] === 'rest') {
+          if (ssttCfg.markFree && freeShift) {
+            assignments.push({ dayIndex: d, shiftTypeId: freeShift.id, memberId: m.id, memberName: m.name, note: '' });
+          }
+          continue;
+        }
+        const shiftId = row[d] === 'T' ? T.id : (lockedW ? lockedW.id : M.id);
+        assignments.push({ dayIndex: d, shiftTypeId: shiftId, memberId: m.id, memberName: m.name, note: '' });
+      }
+    });
+
+    for (let d = 0; d < 7; d++) {
+      const mCnt = countKind(d, 'M');
+      const tCnt = countKind(d, 'T');
+      if (mCnt < 2 || tCnt < 1) {
+        const prefix = d >= 5 ? 'Finde SSTT ' : 'SSTT ';
+        const parts: string[] = [];
+        if (mCnt < 2) parts.push(`Mañana ${mCnt}/2 mín.`);
+        if (tCnt < 1) parts.push(`Tarde ${tCnt}/1 mín.`);
+        warnings.push(`${prefix}${DAYS[d].full}: ${parts.join(', ')}`);
+      }
+    }
+  }
+
+  const genericMembers = ssttHandledBySatFri ? piscinaGroup : orderedMembers;
+
+  const memberPlans = genericMembers.map(member => {
     const isPiscinero = isPiscineroMember(member);
     const cfg = isPiscinero ? piscinaCfg : ssttCfg;
     const prof = cfg.profile;
@@ -571,15 +975,6 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
     return { member, targetShift, restSet, unavailableSet, maxW: effectiveMaxW, markFree: cfg.markFree };
   });
 
-  const assignments: Array<{
-    dayIndex: number;
-    shiftTypeId: string;
-    memberId: string;
-    memberName: string;
-    note: string;
-  }> = [];
-  const summaryLines: string[] = [];
-
   memberPlans.forEach(plan => {
     const { member, targetShift, restSet, unavailableSet, maxW, markFree } = plan;
     let workedCount = 0;
@@ -644,12 +1039,14 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
     }
   };
 
-  balanceTardesForGroup(ssttGroup, ssttCfg);
+  if (!ssttHandledBySatFri) {
+    balanceTardesForGroup(ssttGroup, ssttCfg);
+  }
   balanceTardesForGroup(piscinaGroup, piscinaCfg);
 
-  const warnings: string[] = [];
   for (let d = 0; d < 7; d++) {
     workShifts.forEach(sh => {
+      if (ssttHandledBySatFri && (sh.id === ssttMorningShift?.id || sh.id === ssttAfternoonShift?.id)) return;
       const count = assignments.filter(a => a.dayIndex === d && a.shiftTypeId === sh.id).length;
       if (count < Number(sh.minStaff || 0)) {
         warnings.push(`${DAYS[d].full}: ${sh.name} (${count}/${sh.minStaff} mín.)`);
