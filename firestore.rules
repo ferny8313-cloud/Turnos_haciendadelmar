@@ -29,9 +29,51 @@ service cloud.firestore {
       return isOwner(userId) && request.auth.token.email_verified == true;
     }
 
+    function hasVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 200;
+    }
+
+    function viewerKeyFromEmail(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isAuthorizedViewer(userId) {
+      return hasVerifiedEmail()
+        && isValidId(userId)
+        && exists(/databases/$(database)/documents/users/$(userId)/authorizedViewers/$(viewerKeyFromEmail(request.auth.token.email)))
+        && get(/databases/$(database)/documents/users/$(userId)/authorizedViewers/$(viewerKeyFromEmail(request.auth.token.email))).data.active == true
+        && get(/databases/$(database)/documents/users/$(userId)/authorizedViewers/$(viewerKeyFromEmail(request.auth.token.email))).data.viewerEmail == request.auth.token.email.lower();
+    }
+
+    function isFullAuthorizedViewer(userId) {
+      return isAuthorizedViewer(userId)
+        && get(/databases/$(database)/documents/users/$(userId)/authorizedViewers/$(viewerKeyFromEmail(request.auth.token.email))).data.get('accessScope', 'full') == 'full';
+    }
+
+    function canViewerSeeEmployeeNumbers(userId) {
+      return isFullAuthorizedViewer(userId)
+        && get(/databases/$(database)/documents/users/$(userId)/authorizedViewers/$(viewerKeyFromEmail(request.auth.token.email))).data.canViewEmployeeNumbers == true;
+    }
+
+    function canReadWorkspace(userId) {
+      return isOwner(userId) || isAuthorizedViewer(userId);
+    }
+
+    function canReadFullWorkspace(userId) {
+      return isOwner(userId) || isFullAuthorizedViewer(userId);
+    }
+
+    function canReadMemberPrivateInfo(userId) {
+      return isOwner(userId) || canViewerSeeEmployeeNumbers(userId);
+    }
+
     function isTeamParentOwned(userId, teamId) {
       return exists(/databases/$(database)/documents/users/$(userId)/teams/$(teamId))
-        && get(/databases/$(database)/documents/users/$(userId)/teams/$(teamId)).data.ownerId == request.auth.uid;
+        && get(/databases/$(database)/documents/users/$(userId)/teams/$(teamId)).data.ownerId == userId;
     }
 
     function isValidUserProfile(data, userId) {
@@ -43,6 +85,139 @@ service cloud.firestore {
         && data.email.size() <= 200
         && data.displayName is string
         && data.displayName.size() <= 120;
+    }
+
+    function isValidAuthorizedViewer(data, userId, viewerKey) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'viewerEmail', 'viewerName',
+          'canViewEmployeeNumbers', 'active', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'viewerEmail', 'viewerName',
+          'canViewEmployeeNumbers', 'accessScope', 'linkedMemberId', 'active', 'updatedAt'
+        ])
+        && data.id == viewerKey
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.viewerEmail is string
+        && data.viewerEmail.size() >= 3
+        && data.viewerEmail.size() <= 200
+        && data.viewerEmail == data.viewerEmail.lower()
+        && viewerKey == viewerKeyFromEmail(data.viewerEmail)
+        && data.viewerName is string
+        && data.viewerName.size() <= 120
+        && data.canViewEmployeeNumbers is bool
+        && (!('accessScope' in data) || data.accessScope in ['full', 'cuadrante_only'])
+        && (!('linkedMemberId' in data) || (data.linkedMemberId is string && data.linkedMemberId.size() <= 128))
+        && data.active is bool
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 40;
+    }
+
+    function isValidViewerInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerEmail', 'ownerDisplayName',
+          'viewerEmail', 'viewerName', 'canViewEmployeeNumbers', 'active', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerEmail', 'ownerDisplayName',
+          'viewerEmail', 'viewerName', 'canViewEmployeeNumbers', 'accessScope', 'linkedMemberId', 'active', 'updatedAt'
+        ])
+        && data.id == inviteId
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerEmail is string
+        && data.ownerEmail.size() <= 200
+        && data.ownerDisplayName is string
+        && data.ownerDisplayName.size() <= 120
+        && data.viewerEmail is string
+        && data.viewerEmail.size() >= 3
+        && data.viewerEmail.size() <= 200
+        && data.viewerEmail == data.viewerEmail.lower()
+        && inviteId == data.ownerId + '__' + viewerKeyFromEmail(data.viewerEmail)
+        && data.viewerName is string
+        && data.viewerName.size() <= 120
+        && data.canViewEmployeeNumbers is bool
+        && (!('accessScope' in data) || data.accessScope in ['full', 'cuadrante_only'])
+        && (!('linkedMemberId' in data) || (data.linkedMemberId is string && data.linkedMemberId.size() <= 128))
+        && data.active is bool
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 40;
+    }
+
+    function isValidScheduleChangeLog(data, userId, logId) {
+      return data.keys().hasAll(['id', 'ownerId', 'timestamp', 'actorEmail', 'action', 'summary'])
+        && data.keys().hasOnly(['id', 'ownerId', 'timestamp', 'actorEmail', 'action', 'summary', 'weekLabel'])
+        && data.id == logId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.timestamp is string
+        && data.timestamp.size() <= 40
+        && data.actorEmail is string
+        && data.actorEmail.size() <= 200
+        && data.action in ['edit', 'swap', 'publish', 'unpublish', 'clear', 'plan', 'restore']
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 300
+        && (!('weekLabel' in data) || (data.weekLabel is string && data.weekLabel.size() <= 80));
+    }
+
+    function isValidPublicTechToken(token) {
+      return token is string && token.size() >= 32 && token.size() <= 96 && token.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMonthKey(monthKey) {
+      return monthKey is string && monthKey.size() == 7 && monthKey.matches('^[0-9]{4}-[0-1][0-9]$');
+    }
+
+    function isValidPublicTechLink(data, token) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'label', 'linkedMemberId', 'active', 'updatedAt', 'availableMonths'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'label', 'linkedMemberId', 'active', 'updatedAt', 'availableMonths'
+        ])
+        && data.id == token
+        && isValidPublicTechToken(data.id)
+        && isValidId(data.ownerId)
+        && data.label is string
+        && data.label.size() >= 1
+        && data.label.size() <= 120
+        && data.linkedMemberId is string
+        && data.linkedMemberId.size() <= 128
+        && data.active is bool
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 40
+        && isValidStringArray(data.availableMonths, 36);
+    }
+
+    function isValidPublicTechMonth(data, token, monthKey) {
+      return data.keys().hasAll(['id', 'token', 'ownerId', 'updatedAt', 'teams'])
+        && data.keys().hasOnly(['id', 'token', 'ownerId', 'updatedAt', 'teams'])
+        && data.id == monthKey
+        && isValidMonthKey(data.id)
+        && data.token == token
+        && isValidPublicTechToken(data.token)
+        && isValidId(data.ownerId)
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 40
+        && data.teams is map
+        && data.teams.size() <= 12;
+    }
+
+    function isValidMemberPrivateInfo(data, userId, memberId) {
+      return data.keys().hasAll(['id', 'ownerId', 'memberId', 'employeeNumber'])
+        && data.keys().hasOnly(['id', 'ownerId', 'memberId', 'employeeNumber'])
+        && data.id == memberId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.memberId == memberId
+        && isValidId(data.memberId)
+        && data.employeeNumber is string
+        && data.employeeNumber.size() <= 24;
     }
 
     function isValidTeam(data, userId, teamId) {
@@ -244,6 +419,80 @@ service cloud.firestore {
         && data.days.size() <= 366;
     }
 
+    match /viewerInvites/{inviteId} {
+      allow get: if isSignedIn() && isValidId(inviteId) && (
+        existing().ownerId == request.auth.uid ||
+        (hasVerifiedEmail() && existing().viewerEmail == request.auth.token.email.lower())
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        (hasVerifiedEmail() && resource.data.viewerEmail == request.auth.token.email.lower())
+      );
+      allow create: if isVerifiedOwner(incoming().ownerId)
+        && isValidId(inviteId)
+        && isValidViewerInvite(incoming(), inviteId)
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().ownerId)/authorizedViewers/$(viewerKeyFromEmail(incoming().viewerEmail)));
+      allow update: if isVerifiedOwner(existing().ownerId)
+        && isValidId(inviteId)
+        && isValidViewerInvite(incoming(), inviteId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().viewerEmail == existing().viewerEmail
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerEmail', 'ownerDisplayName', 'viewerName',
+          'canViewEmployeeNumbers', 'accessScope', 'linkedMemberId', 'active', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(existing().ownerId) && isValidId(inviteId);
+    }
+
+    match /publicTechLinks/{token} {
+      allow get: if isValidPublicTechToken(token) && (
+        existing().active == true ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(incoming().ownerId)
+        && isValidPublicTechToken(token)
+        && isValidPublicTechLink(incoming(), token);
+      allow update: if isVerifiedOwner(existing().ownerId)
+        && isValidPublicTechToken(token)
+        && isValidPublicTechLink(incoming(), token)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'label', 'linkedMemberId', 'active', 'updatedAt', 'availableMonths'
+        ]);
+      allow delete: if isVerifiedOwner(existing().ownerId) && isValidPublicTechToken(token);
+
+      match /months/{monthKey} {
+        allow get: if isValidPublicTechToken(token)
+          && isValidMonthKey(monthKey)
+          && exists(/databases/$(database)/documents/publicTechLinks/$(token))
+          && (
+            get(/databases/$(database)/documents/publicTechLinks/$(token)).data.active == true ||
+            (isSignedIn() && get(/databases/$(database)/documents/publicTechLinks/$(token)).data.ownerId == request.auth.uid)
+          );
+        allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(incoming().ownerId)
+          && isValidPublicTechToken(token)
+          && isValidMonthKey(monthKey)
+          && isValidPublicTechMonth(incoming(), token, monthKey)
+          && exists(/databases/$(database)/documents/publicTechLinks/$(token))
+          && get(/databases/$(database)/documents/publicTechLinks/$(token)).data.ownerId == request.auth.uid;
+        allow update: if isVerifiedOwner(existing().ownerId)
+          && isValidPublicTechToken(token)
+          && isValidMonthKey(monthKey)
+          && isValidPublicTechMonth(incoming(), token, monthKey)
+          && incoming().id == existing().id
+          && incoming().token == existing().token
+          && incoming().ownerId == existing().ownerId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt', 'teams']);
+        allow delete: if isVerifiedOwner(existing().ownerId)
+          && isValidPublicTechToken(token)
+          && isValidMonthKey(monthKey);
+      }
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow create: if isVerifiedOwner(userId)
@@ -255,9 +504,35 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName']);
 
+      match /authorizedViewers/{viewerKey} {
+        allow get: if isValidId(userId) && isValidId(viewerKey) && (
+          isOwner(userId) ||
+          (hasVerifiedEmail() && viewerKey == viewerKeyFromEmail(request.auth.token.email) && existing().viewerEmail == request.auth.token.email.lower())
+        );
+        allow list: if isValidId(userId) && (
+          (isOwner(userId) && resource.data.ownerId == userId) ||
+          (hasVerifiedEmail() && resource.data.ownerId == userId && resource.data.viewerEmail == request.auth.token.email.lower())
+        );
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(viewerKey)
+          && isValidAuthorizedViewer(incoming(), userId, viewerKey);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(viewerKey)
+          && isValidAuthorizedViewer(incoming(), userId, viewerKey)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().viewerEmail == existing().viewerEmail
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'viewerName', 'canViewEmployeeNumbers', 'accessScope', 'linkedMemberId', 'active', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(viewerKey);
+      }
+
       match /teams/{teamId} {
-        allow get: if isOwner(userId) && isValidId(teamId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if canReadWorkspace(userId) && isValidId(teamId);
+        allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(teamId)
@@ -275,8 +550,8 @@ service cloud.firestore {
           && !existing().isDefault;
 
         match /shiftTypes/{shiftId} {
-          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(shiftId) && isTeamParentOwned(userId, teamId);
-          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow get: if canReadWorkspace(userId) && isValidId(teamId) && isValidId(shiftId) && isTeamParentOwned(userId, teamId);
+          allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(teamId)
@@ -300,8 +575,8 @@ service cloud.firestore {
         }
 
         match /teamMembers/{memberId} {
-          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(memberId) && isTeamParentOwned(userId, teamId);
-          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow get: if canReadWorkspace(userId) && isValidId(teamId) && isValidId(memberId) && isTeamParentOwned(userId, teamId);
+          allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(teamId)
@@ -318,6 +593,7 @@ service cloud.firestore {
             && incoming().ownerId == existing().ownerId
             && (
               incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['employeeNumber']) ||
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'role', 'employeeNumber', 'vacationAllowance',
                 'allowedShiftIds', 'preferredShiftIds',
@@ -327,9 +603,31 @@ service cloud.firestore {
           allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(memberId) && isTeamParentOwned(userId, teamId);
         }
 
+        match /memberPrivateInfo/{memberId} {
+          allow get: if canReadMemberPrivateInfo(userId) && isValidId(teamId) && isValidId(memberId) && isTeamParentOwned(userId, teamId);
+          allow list: if canReadMemberPrivateInfo(userId) && resource.data.ownerId == userId;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(memberId)
+            && isValidMemberPrivateInfo(incoming(), userId, memberId)
+            && isTeamParentOwned(userId, teamId);
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(memberId)
+            && isValidMemberPrivateInfo(incoming(), userId, memberId)
+            && isTeamParentOwned(userId, teamId)
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().memberId == existing().memberId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['employeeNumber']);
+          allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(memberId) && isTeamParentOwned(userId, teamId);
+        }
+
         match /annualHourLedgers/{ledgerId} {
-          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(ledgerId) && isTeamParentOwned(userId, teamId);
-          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow get: if canReadFullWorkspace(userId) && isValidId(teamId) && isValidId(ledgerId) && isTeamParentOwned(userId, teamId);
+          allow list: if canReadFullWorkspace(userId) && resource.data.ownerId == userId;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(teamId)
@@ -353,8 +651,8 @@ service cloud.firestore {
         }
 
         match /annualVacationPlans/{planId} {
-          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(planId) && isTeamParentOwned(userId, teamId);
-          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow get: if canReadFullWorkspace(userId) && isValidId(teamId) && isValidId(planId) && isTeamParentOwned(userId, teamId);
+          allow list: if canReadFullWorkspace(userId) && resource.data.ownerId == userId;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(teamId)
@@ -378,8 +676,8 @@ service cloud.firestore {
         }
 
         match /weeklySchedules/{weekId} {
-          allow get: if isOwner(userId) && isValidId(teamId) && isValidId(weekId) && isTeamParentOwned(userId, teamId);
-          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow get: if canReadWorkspace(userId) && isValidId(teamId) && isValidId(weekId) && isTeamParentOwned(userId, teamId);
+          allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(teamId)
@@ -401,8 +699,8 @@ service cloud.firestore {
           allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(weekId) && isTeamParentOwned(userId, teamId);
 
           match /entries/{entryId} {
-            allow get: if isOwner(userId) && isValidId(teamId) && isValidId(weekId) && isValidId(entryId) && isTeamParentOwned(userId, teamId);
-            allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+            allow get: if canReadWorkspace(userId) && isValidId(teamId) && isValidId(weekId) && isValidId(entryId) && isTeamParentOwned(userId, teamId);
+            allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
             allow create: if isVerifiedOwner(userId)
               && isValidId(userId)
               && isValidId(teamId)
@@ -426,11 +724,23 @@ service cloud.firestore {
             allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(weekId) && isValidId(entryId) && isTeamParentOwned(userId, teamId);
           }
         }
+
+        match /scheduleChanges/{logId} {
+          allow get: if canReadFullWorkspace(userId) && isValidId(teamId) && isValidId(logId) && isTeamParentOwned(userId, teamId);
+          allow list: if canReadFullWorkspace(userId) && resource.data.ownerId == userId;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(teamId)
+            && isValidId(logId)
+            && isValidScheduleChangeLog(incoming(), userId, logId)
+            && isTeamParentOwned(userId, teamId);
+          allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(logId) && isTeamParentOwned(userId, teamId);
+        }
       }
 
       match /shiftTypes/{shiftId} {
-        allow get: if isOwner(userId) && isValidId(shiftId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if canReadWorkspace(userId) && isValidId(shiftId);
+        allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(shiftId)
@@ -450,8 +760,8 @@ service cloud.firestore {
       }
 
       match /teamMembers/{memberId} {
-        allow get: if isOwner(userId) && isValidId(memberId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if canReadWorkspace(userId) && isValidId(memberId);
+        allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(memberId)
@@ -464,6 +774,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['employeeNumber']) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'role', 'employeeNumber', 'vacationAllowance',
               'allowedShiftIds', 'preferredShiftIds',
@@ -473,9 +784,27 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId) && isValidId(memberId);
       }
 
+      match /memberPrivateInfo/{memberId} {
+        allow get: if canReadMemberPrivateInfo(userId) && isValidId(memberId);
+        allow list: if canReadMemberPrivateInfo(userId) && resource.data.ownerId == userId;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memberId)
+          && isValidMemberPrivateInfo(incoming(), userId, memberId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memberId)
+          && isValidMemberPrivateInfo(incoming(), userId, memberId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().memberId == existing().memberId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['employeeNumber']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(memberId);
+      }
+
       match /annualHourLedgers/{ledgerId} {
-        allow get: if isOwner(userId) && isValidId(ledgerId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if canReadFullWorkspace(userId) && isValidId(ledgerId);
+        allow list: if canReadFullWorkspace(userId) && resource.data.ownerId == userId;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(ledgerId)
@@ -495,8 +824,8 @@ service cloud.firestore {
       }
 
       match /annualVacationPlans/{planId} {
-        allow get: if isOwner(userId) && isValidId(planId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if canReadFullWorkspace(userId) && isValidId(planId);
+        allow list: if canReadFullWorkspace(userId) && resource.data.ownerId == userId;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(planId)
@@ -516,8 +845,8 @@ service cloud.firestore {
       }
 
       match /weeklySchedules/{weekId} {
-        allow get: if isOwner(userId) && isValidId(weekId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if canReadWorkspace(userId) && isValidId(weekId);
+        allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(weekId)
@@ -535,8 +864,8 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId) && isValidId(weekId);
 
         match /entries/{entryId} {
-          allow get: if isOwner(userId) && isValidId(weekId) && isValidId(entryId);
-          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow get: if canReadWorkspace(userId) && isValidId(weekId) && isValidId(entryId);
+          allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(weekId)
@@ -555,6 +884,16 @@ service cloud.firestore {
             ]);
           allow delete: if isVerifiedOwner(userId) && isValidId(weekId) && isValidId(entryId);
         }
+      }
+
+      match /scheduleChanges/{logId} {
+        allow get: if canReadFullWorkspace(userId) && isValidId(logId);
+        allow list: if canReadFullWorkspace(userId) && resource.data.ownerId == userId;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && isValidScheduleChangeLog(incoming(), userId, logId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(logId);
       }
     }
   }

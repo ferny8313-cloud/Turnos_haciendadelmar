@@ -62,6 +62,7 @@ interface WeeklyGridProps {
   onOpenWeeksModal: (targetGroup: PlanTargetGroup) => void;
   onGenerateLocalRules: (targetGroup: PlanTargetGroup) => void;
   onOpenPlanMonth?: (initialGroup?: PlanTargetGroup) => void;
+  readOnly?: boolean;
 }
 
 export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
@@ -100,6 +101,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
   onOpenWeeksModal,
   onGenerateLocalRules,
   onOpenPlanMonth,
+  readOnly = false,
 }) => {
   const [showQuickShift, setShowQuickShift] = useState(false);
   const [qsName, setQsName] = useState('');
@@ -272,14 +274,16 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-mono-tabular text-[#6e8f89]">#{teamIndex + 1}</span>
           <h2 className="text-base font-bold text-slate-900">{team.name}</h2>
-          <button
-            type="button"
-            onClick={onOpenRenameTeam}
-            title="Editar nombre del equipo"
-            className="px-2 py-0.5 text-[11px] border border-[#d8e1de] rounded-md text-slate-600 hover:text-[#006356] hover:bg-[#edf3f1] cursor-pointer"
-          >
-            Editar nombre
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={onOpenRenameTeam}
+              title="Editar nombre del equipo"
+              className="px-2 py-0.5 text-[11px] border border-[#d8e1de] rounded-md text-slate-600 hover:text-[#006356] hover:bg-[#edf3f1] cursor-pointer"
+            >
+              Editar nombre
+            </button>
+          )}
           <span className="text-xs text-slate-500">· {activeMembers.length} personas</span>
         </div>
 
@@ -306,20 +310,24 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
           >
             Conteo por persona
           </button>
-          <button
-            type="button"
-            onClick={() => onOffsetWeekHours(-1)}
-            className="px-2.5 py-1 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-          >
-            -1h esta semana
-          </button>
-          <button
-            type="button"
-            onClick={() => onOffsetWeekHours(1)}
-            className="px-2.5 py-1 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-          >
-            +1h esta semana
-          </button>
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOffsetWeekHours(-1)}
+                className="px-2.5 py-1 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                -1h esta semana
+              </button>
+              <button
+                type="button"
+                onClick={() => onOffsetWeekHours(1)}
+                className="px-2.5 py-1 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                +1h esta semana
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => onGoToTab('equipo')}
@@ -334,45 +342,51 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
           >
             Turnos
           </button>
-          <button
-            type="button"
-            onClick={() => onOpenClearModal('semana')}
-            className="px-2.5 py-1 border border-rose-200 bg-rose-50/70 rounded-lg hover:bg-rose-100 font-medium text-rose-700 cursor-pointer"
-          >
-            Vaciar semana
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenClearModal('mes')}
-            className="px-2.5 py-1 border border-rose-200 bg-white rounded-lg hover:bg-rose-50 font-medium text-rose-700 cursor-pointer"
-          >
-            Vaciar mes
-          </button>
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenClearModal('semana')}
+                className="px-2.5 py-1 border border-rose-200 bg-rose-50/70 rounded-lg hover:bg-rose-100 font-medium text-rose-700 cursor-pointer"
+              >
+                Vaciar semana
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenClearModal('mes')}
+                className="px-2.5 py-1 border border-rose-200 bg-white rounded-lg hover:bg-rose-50 font-medium text-rose-700 cursor-pointer"
+              >
+                Vaciar mes
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      <AiAssistantPanel
-        team={team}
-        weekStart={weekStart}
-        weekLabel={weekLabel}
-        activeMembers={activeMembers}
-        currentSchedule={sched}
-        prevScheduleWithInstructions={prevSched}
-        aiState={aiState}
-        onUpdateAiState={onUpdateAiState}
-        onUpdateRotation={onUpdateRotation}
-        onAskCriteria={onAskCriteria}
-        onSendChat={onSendChat}
-        onOpenWeeksModal={onOpenWeeksModal}
-        onGenerateLocalRules={onGenerateLocalRules}
-        onOpenPlanMonth={onOpenPlanMonth}
-        weekVacationNotes={weekVacationNotes}
-        hasAnnualVacationPlanForYear={hasAnnualVacationPlanForYear}
-        onGoToVacationsTab={() => onGoToTab('vacaciones')}
-      />
+      {!readOnly && (
+        <AiAssistantPanel
+          team={team}
+          weekStart={weekStart}
+          weekLabel={weekLabel}
+          activeMembers={activeMembers}
+          currentSchedule={sched}
+          prevScheduleWithInstructions={prevSched}
+          aiState={aiState}
+          onUpdateAiState={onUpdateAiState}
+          onUpdateRotation={onUpdateRotation}
+          onAskCriteria={onAskCriteria}
+          onSendChat={onSendChat}
+          onOpenWeeksModal={onOpenWeeksModal}
+          onGenerateLocalRules={onGenerateLocalRules}
+          onOpenPlanMonth={onOpenPlanMonth}
+          weekVacationNotes={weekVacationNotes}
+          hasAnnualVacationPlanForYear={hasAnnualVacationPlanForYear}
+          onGoToVacationsTab={() => onGoToTab('vacaciones')}
+        />
+      )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] gap-4 items-start">
-        <aside className="bg-white border border-[#d8e1de] rounded-xl p-4 space-y-3 lg:sticky lg:top-4">
+      <div className={readOnly ? 'grid grid-cols-1 gap-4 items-start' : 'grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] gap-4 items-start'}>
+        <aside className={readOnly ? 'hidden' : 'bg-white border border-[#d8e1de] rounded-xl p-4 space-y-3 lg:sticky lg:top-4'}>
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold text-slate-900">Diminutivos y turnos</h3>
             {isTeamShiftSelected && (
@@ -604,7 +618,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                 <th className="sticky left-0 z-20 bg-[#006356] w-48 text-left px-3 py-3 border-r border-[#027868]">
                   <div className="flex items-center justify-between gap-1">
                     <span>Persona</span>
-                    {filteredMembers.length > 1 && (
+                    {!readOnly && filteredMembers.length > 1 && (
                       <button
                         type="button"
                         onClick={onToggleSortMode}
@@ -743,6 +757,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                             key={dayMeta.key}
                             data-drop-cell={dropKey}
                             onClick={() => {
+                              if (readOnly) return;
                               if (selectedEntry && selectedEntry.teamId === team.id) {
                                 const eObj = ws.entries.find(e => e.id === selectedEntry.entryId);
                                 if (eObj) onMoveEntry(eObj.id, idx, eObj.shiftTypeId, member);
@@ -756,9 +771,11 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                 onOpenCellPicker(member.id, idx);
                               }
                             }}
-                            className={`p-1.5 border-r border-slate-200 text-center align-middle cursor-pointer ${
-                              canTarget ? 'hover:bg-[#edf3f1]/60' : ''
-                            } ${isHover ? 'ring-2 ring-[#006356] bg-[#edf3f1]' : ''}`}
+                            className={`p-1.5 border-r border-slate-200 text-center align-middle ${
+                              readOnly ? '' : 'cursor-pointer'
+                            } ${!readOnly && canTarget ? 'hover:bg-[#edf3f1]/60' : ''} ${
+                              !readOnly && isHover ? 'ring-2 ring-[#006356] bg-[#edf3f1]' : ''
+                            }`}
                           >
                             {cellEntries.length === 0 ? (
                               <div
@@ -790,7 +807,8 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                     <div key={e.id} className="flex flex-col items-center gap-0.5 w-full max-w-[96px]">
                                       <div
                                         title={entryTooltip}
-                                        onPointerDown={pe =>
+                                        onPointerDown={pe => {
+                                          if (readOnly) return;
                                           startPointerDrag(
                                             pe,
                                             'move',
@@ -799,9 +817,10 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                               onSelectShiftPalette(null);
                                               onSelectEntry(isSelE ? null : e.id);
                                             }
-                                          )
-                                        }
+                                          );
+                                        }}
                                         onClick={ce => {
+                                          if (readOnly) return;
                                           if ((ce.target as HTMLElement).closest('[data-del-entry]')) return;
                                           ce.stopPropagation();
                                           if (isTeamShiftSelected && activeShiftId) {
@@ -815,49 +834,54 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                           onSelectShiftPalette(null);
                                           onSelectEntry(isSelE ? null : e.id);
                                         }}
-                                        className={`inline-flex items-center justify-between gap-1 px-2 py-1 rounded-md border text-xs font-bold cursor-pointer lg:cursor-grab select-none w-full ${
-                                          isSelE ? 'ring-2 ring-[#006356]' : ''
-                                        }`}
+                                        className={`inline-flex items-center ${readOnly ? 'justify-center' : 'justify-between'} gap-1 px-2 py-1 rounded-md border text-xs font-bold select-none w-full ${
+                                          readOnly ? '' : 'cursor-pointer lg:cursor-grab'
+                                        } ${!readOnly && isSelE ? 'ring-2 ring-[#006356]' : ''}`}
                                         style={{
                                           backgroundColor: vis.bg,
                                           borderColor: vis.border,
                                           color: vis.text,
                                         }}
                                       >
-                                        <span data-drag-grip="true" className="touch-draggable text-[10px] opacity-60 px-0.5 select-none">
-                                          ⋮
-                                        </span>
+                                        {!readOnly && (
+                                          <span data-drag-grip="true" className="touch-draggable text-[10px] opacity-60 px-0.5 select-none">
+                                            ⋮
+                                          </span>
+                                        )}
                                         <span className="font-mono-tabular truncate">{code}</span>
-                                        <button
-                                          type="button"
-                                          data-del-entry={e.id}
-                                          onClick={de => {
-                                            de.stopPropagation();
-                                            onDeleteEntry(e.id);
-                                          }}
-                                          className="opacity-65 hover:opacity-100 text-[11px] leading-none px-0.5 cursor-pointer"
-                                        >
-                                          ×
-                                        </button>
+                                        {!readOnly && (
+                                          <button
+                                            type="button"
+                                            data-del-entry={e.id}
+                                            onClick={de => {
+                                              de.stopPropagation();
+                                              onDeleteEntry(e.id);
+                                            }}
+                                            className="opacity-65 hover:opacity-100 text-[11px] leading-none px-0.5 cursor-pointer"
+                                          >
+                                            ×
+                                          </button>
+                                        )}
                                       </div>
 
-                                      <button
-                                        type="button"
-                                        onClick={ce => {
-                                          ce.stopPropagation();
-                                          onOpenCellPicker(member.id, idx);
-                                        }}
-                                        title={
-                                          extraH > 0 || hasNote
-                                            ? `Editar horas extra / comentario${hasNote ? `: ${e.note}` : ''}`
-                                            : 'Añadir horas extra o comentario a este turno'
-                                        }
-                                        className={`w-full px-1 py-0.5 rounded text-[10px] leading-tight font-mono-tabular truncate cursor-pointer transition-colors ${
-                                          extraH > 0
-                                            ? 'bg-[#fef9e7] border border-[#c59316]/60 text-[#7c5800] font-bold hover:bg-[#fcf2ce]'
-                                            : hasNote
-                                            ? 'bg-slate-100 border border-slate-300 text-slate-700 font-medium hover:bg-slate-200'
-                                            : 'text-slate-400 hover:text-[#7c5800] hover:bg-[#fef9e7]'
+                                      {!readOnly && (
+                                        <button
+                                          type="button"
+                                          onClick={ce => {
+                                            ce.stopPropagation();
+                                            onOpenCellPicker(member.id, idx);
+                                          }}
+                                          title={
+                                            extraH > 0 || hasNote
+                                              ? `Editar horas extra / comentario${hasNote ? `: ${e.note}` : ''}`
+                                              : 'Añadir horas extra o comentario a este turno'
+                                          }
+                                          className={`w-full px-1 py-0.5 rounded text-[10px] leading-tight font-mono-tabular truncate cursor-pointer transition-colors ${
+                                            extraH > 0
+                                              ? 'bg-[#fef9e7] border border-[#c59316]/60 text-[#7c5800] font-bold hover:bg-[#fcf2ce]'
+                                              : hasNote
+                                              ? 'bg-slate-100 border border-slate-300 text-slate-700 font-medium hover:bg-slate-200'
+                                              : 'text-slate-400 hover:text-[#7c5800] hover:bg-[#fef9e7]'
                                         }`}
                                       >
                                         {extraH > 0
@@ -866,6 +890,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                           ? `✎ ${String(e.note).slice(0, 12)}`
                                           : '+ H.E.'}
                                       </button>
+                                        )}
                                     </div>
                                   );
                                 })}

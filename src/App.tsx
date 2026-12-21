@@ -32,16 +32,21 @@ import {
   ShiftModal,
   TeamModal,
 } from './components/ActionModals';
+import { BackupModal, TurnosProBackupPayload } from './components/BackupModal';
+import { BalancePanelModal } from './components/BalancePanelModal';
 import { HistoryTab } from './components/HistoryTab';
 import { AccountingTab } from './components/AccountingTab';
 import { MonthlyGrid } from './components/MonthlyGrid';
+import { MyShiftsView } from './components/MyShiftsView';
 import { NightControlTab } from './components/NightControlTab';
 import { ScheduleToolbar } from './components/ScheduleToolbar';
 import { ShiftsTab } from './components/ShiftsTab';
+import { ShiftSwapModal } from './components/ShiftSwapModal';
 import { StatsModal } from './components/StatsModal';
 import { TeamTab } from './components/TeamTab';
 import { TopNav } from './components/TopNav';
 import { VacationsTab } from './components/VacationsTab';
+import { ViewerAccessModal } from './components/ViewerAccessModal';
 import { WeeklyGrid } from './components/WeeklyGrid';
 import {
   activeFirebaseConfig,
@@ -68,12 +73,15 @@ import {
   AnnualVacationPlan,
   AppTab,
   AppUser,
+  AuthorizedViewer,
   CellPickerState,
   ClearModalState,
   MemberModalState,
+  MemberPrivateInfo,
   MonthPickerState,
   PlanTargetGroup,
   RotationOptions,
+  ScheduleChangeLog,
   ScheduleEntry,
   ScheduleScope,
   ShiftModalState,
@@ -85,6 +93,8 @@ import {
   TeamMember,
   TeamModalState,
   TeamWorkspace,
+  ViewerAccessScope,
+  ViewerInvite,
   ViewMode,
   WeeklySchedule,
 } from './types';
@@ -119,6 +129,11 @@ import {
 import { buildJanuary2027Entries, JANUARY_2027_WEEKS } from './utils/january2027Preset';
 import { callScheduleApi, LockedAbsenceInput, PreviousWeekContext } from './utils/localPlanner';
 import { exportSchedulePdf } from './utils/pdfExport';
+import {
+  buildViewerInviteId,
+  emailToViewerKey,
+  normalizeViewerEmail,
+} from './utils/viewerAccess';
 
 function buildWeekLockedAbsencesFromPlans(
   ws: TeamWorkspace,
@@ -419,8 +434,109 @@ function TurnosProApp() {
   const [loadingYearEntries, setLoadingYearEntries] = useState(false);
   const [entriesMutationTick, setEntriesMutationTick] = useState(0);
 
+  const [authorizedViewers, setAuthorizedViewers] = useState<AuthorizedViewer[]>([]);
+  const [sharedWorkspaces, setSharedWorkspaces] = useState<ViewerInvite[]>([]);
+  const [selectedViewerOwnerId, setSelectedViewerOwnerId] = useState<string | null>(null);
+  const [viewerAccessModalOpen, setViewerAccessModalOpen] = useState(false);
+  const [swapModalOpen, setSwapModalOpen] = useState(false);
+  const [balanceModalOpen, setBalanceModalOpen] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [myShiftsMode, setMyShiftsMode] = useState(false);
+  const [myShiftsMemberId, setMyShiftsMemberId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('turnospro_my_member') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [invitesLoaded, setInvitesLoaded] = useState(false);
+  const [privateEmpNumbersByTeam, setPrivateEmpNumbersByTeam] = useState<
+    Record<string, Record<string, string>>
+  >({});
+
   const localStoreRef = useRef<LocalDemoStore>(loadLocalDemoStore());
   const seededAbsencesRef = useRef<Set<string>>(new Set());
+  const migratedEmpNumbersRef = useRef<Set<string>>(new Set());
+  const autoSelectedViewerRef = useRef<string | null>(null);
+  const sharedWorkspacesRef = useRef<ViewerInvite[]>([]);
+  sharedWorkspacesRef.current = sharedWorkspaces;
+
+  const activeViewerGrant = useMemo(() => {
+    if (!user || user.isLocalDemo || !selectedViewerOwnerId) return null;
+    return sharedWorkspaces.find(w => w.ownerId === selectedViewerOwnerId && w.active) || null;
+  }, [user, selectedViewerOwnerId, sharedWorkspaces]);
+
+  const isReadOnly = Boolean(activeViewerGrant);
+  const isTechnicianOnly =
+    isReadOnly && activeViewerGrant?.accessScope === 'cuadrante_only';
+  const linkedMemberId = isTechnicianOnly ? activeViewerGrant?.linkedMemberId || '' : '';
+  const workspaceOwnerUid = activeViewerGrant ? activeViewerGrant.ownerId : user?.uid || '';
+  const canViewEmployeeNumbers = isReadOnly
+    ? !isTechnicianOnly && Boolean(activeViewerGrant?.canViewEmployeeNumbers)
+    : true;
+
+  useEffect(() => {
+    if (isTechnicianOnly) {
+      setTab('cuadrante');
+      if (linkedMemberId) {
+        setMyShiftsMode(true);
+      }
+    }
+  }, [isTechnicianOnly, linkedMemberId]);
+
+  const displayWorkspaces = useMemo(() => {
+    const next: Record<string, TeamWorkspace> = {};
+    Object.entries(workspaces).forEach(([teamId, ws]) => {
+      const empMap = privateEmpNumbersByTeam[teamId] || {};
+      const publishedIds = new Set(
+        ws.schedules.filter(s => s.status === 'published').map(s => s.id)
+      );
+      const membersFiltered =
+        isTechnicianOnly && linkedMemberId
+          ? ws.teamMembers.filter(m => m.id === linkedMemberId)
+          : ws.teamMembers;
+
+      next[teamId] = {
+        ...ws,
+        teamMembers: membersFiltered.map(m => ({
+          ...m,
+          employeeNumber:
+            user?.isLocalDemo
+              ? m.employeeNumber || ''
+              : canViewEmployeeNumbers
+              ? empMap[m.id] ?? m.employeeNumber ?? ''
+              : '',
+        })),
+        entries: isTechnicianOnly
+          ? ws.entries.filter(e => publishedIds.has(e.weekId))
+          : ws.entries,
+      };
+    });
+    return next;
+  }, [workspaces, privateEmpNumbersByTeam, canViewEmployeeNumbers, user, isTechnicianOnly, linkedMemberId]);
+
+  const displayMonthEntries = useMemo(() => {
+    if (!isTechnicianOnly) return monthEntries;
+    const filtered: Record<string, Record<string, ScheduleEntry[]>> = {};
+    Object.entries(monthEntries).forEach(([teamId, byWeek]) => {
+      const ws = workspaces[teamId];
+      const publishedIds = new Set(
+        (ws?.schedules || []).filter(s => s.status === 'published').map(s => s.id)
+      );
+      const nextWeeks: Record<string, ScheduleEntry[]> = {};
+      Object.entries(byWeek).forEach(([wId, list]) => {
+        if (!publishedIds.has(wId)) {
+          nextWeeks[wId] = [];
+        } else if (linkedMemberId) {
+          nextWeeks[wId] = list.filter(e => e.memberId === linkedMemberId);
+        } else {
+          nextWeeks[wId] = list;
+        }
+      });
+      filtered[teamId] = nextWeeks;
+    });
+    return filtered;
+  }, [monthEntries, workspaces, isTechnicianOnly, linkedMemberId]);
 
   const weekId = useMemo(() => weekIdFromMonday(weekStart), [weekStart]);
   const weekLabel = useMemo(() => formatWeekLabel(weekStart), [weekStart]);
@@ -562,6 +678,13 @@ function TurnosProApp() {
         setWorkspaces({});
         setMonthEntries({});
         setYearEntriesByTeam({});
+        setAuthorizedViewers([]);
+        setSharedWorkspaces([]);
+        setSelectedViewerOwnerId(null);
+        setViewerAccessModalOpen(false);
+        setInvitesLoaded(false);
+        setPrivateEmpNumbersByTeam({});
+        autoSelectedViewerRef.current = null;
       }
       setAuthReady(true);
     });
@@ -574,11 +697,79 @@ function TurnosProApp() {
   }, [user, weekId, monthRows, syncLocalDemoToReact]);
 
   useEffect(() => {
-    if (!authReady || !user || user.isLocalDemo) return;
-    let cancelled = false;
+    if (!authReady || !user || user.isLocalDemo || !user.email) {
+      setSharedWorkspaces([]);
+      setInvitesLoaded(true);
+      return;
+    }
+
+    const emailLower = normalizeViewerEmail(user.email);
+    const unsub = onSnapshot(
+      query(collection(db, 'viewerInvites'), where('viewerEmail', '==', emailLower), limit(50)),
+      snap => {
+        const activeInvites: ViewerInvite[] = snap.docs
+          .map(d => ({
+            id: d.id,
+            ...(d.data() as Omit<ViewerInvite, 'id'>),
+          }))
+          .filter(inv => inv.active && inv.ownerId !== user.uid);
+        setSharedWorkspaces(activeInvites);
+        setInvitesLoaded(true);
+        setSelectedViewerOwnerId(prev => {
+          if (prev && !activeInvites.some(inv => inv.ownerId === prev)) {
+            setWorkspaceError('Tu acceso de solo lectura fue pausado o revocado por el propietario.');
+            return null;
+          }
+          return prev;
+        });
+      },
+      err => {
+        console.error('viewerInvites listener error:', err);
+        setInvitesLoaded(true);
+      }
+    );
+
+    return () => unsub();
+  }, [authReady, user]);
+
+  useEffect(() => {
+    if (!authReady || !user || user.isLocalDemo || isReadOnly) {
+      setAuthorizedViewers([]);
+      return;
+    }
     const uid = user.uid;
+    const path = `users/${uid}/authorizedViewers`;
+    const unsub = onSnapshot(
+      query(collection(db, 'users', uid, 'authorizedViewers'), where('ownerId', '==', uid), limit(100)),
+      snap => {
+        const list: AuthorizedViewer[] = snap.docs
+          .map(d => ({
+            id: d.id,
+            ...(d.data() as Omit<AuthorizedViewer, 'id'>),
+          }))
+          .sort((a, b) => a.viewerEmail.localeCompare(b.viewerEmail, 'es'));
+        setAuthorizedViewers(list);
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    );
+    return () => unsub();
+  }, [authReady, user, isReadOnly]);
+
+  useEffect(() => {
+    if (!authReady || !user || user.isLocalDemo || !invitesLoaded || !workspaceOwnerUid) return;
+    let cancelled = false;
+    const uid = workspaceOwnerUid;
+
+    setTeams([]);
+    setWorkspaces({});
+    setMonthEntries({});
+    setYearEntriesByTeam({});
+    setPrivateEmpNumbersByTeam({});
 
     const initUserWorkspace = async () => {
+      if (isReadOnly) return;
       const userDocPath = `users/${uid}`;
       try {
         await setDoc(
@@ -605,6 +796,12 @@ function TurnosProApp() {
       if (cancelled || !teamsSnap) return;
 
       if (teamsSnap.empty) {
+        if (sharedWorkspacesRef.current.length > 0 && autoSelectedViewerRef.current !== user.uid) {
+          autoSelectedViewerRef.current = user.uid;
+          setSelectedViewerOwnerId(sharedWorkspacesRef.current[0].ownerId);
+          return;
+        }
+
         const defaultTeam: Team = {
           id: DEFAULT_TEAM_ID,
           ownerId: uid,
@@ -652,15 +849,19 @@ function TurnosProApp() {
           ...(d.data() as Omit<Team, 'id'>),
         }));
         if (loaded.length === 0) {
-          setTeams([
-            {
-              id: DEFAULT_TEAM_ID,
-              ownerId: uid,
-              name: 'Equipo principal',
-              description: '',
-              isDefault: true,
-            },
-          ]);
+          if (isReadOnly) {
+            setTeams([]);
+          } else {
+            setTeams([
+              {
+                id: DEFAULT_TEAM_ID,
+                ownerId: uid,
+                name: 'Equipo principal',
+                description: '',
+                isDefault: true,
+              },
+            ]);
+          }
         } else {
           loaded.sort((a, b) => {
             if (a.isDefault && !b.isDefault) return -1;
@@ -671,6 +872,11 @@ function TurnosProApp() {
         }
       },
       err => {
+        if (isReadOnly && (err as { code?: string })?.code === 'permission-denied') {
+          setWorkspaceError('No tienes permiso para acceder a este cuadrante compartido.');
+          setSelectedViewerOwnerId(null);
+          return;
+        }
         handleFirestoreError(err, OperationType.LIST, teamsPath);
       }
     );
@@ -679,7 +885,7 @@ function TurnosProApp() {
       cancelled = true;
       unsubTeams();
     };
-  }, [authReady, user]);
+  }, [authReady, user, invitesLoaded, workspaceOwnerUid, isReadOnly]);
 
   useEffect(() => {
     if (teams.length > 0 && !teams.some(t => t.id === activeTeamId)) {
@@ -688,10 +894,17 @@ function TurnosProApp() {
   }, [teams, activeTeamId]);
 
   useEffect(() => {
-    if (!authReady || !user || user.isLocalDemo || teams.length === 0) return;
+    if (!authReady || !user || user.isLocalDemo || !workspaceOwnerUid || teams.length === 0) return;
 
-    const uid = user.uid;
+    const uid = workspaceOwnerUid;
     const unsubs: Array<() => void> = [];
+    const onListenerError = (path: string) => (err: unknown) => {
+      if (isReadOnly && (err as { code?: string })?.code === 'permission-denied') {
+        setWorkspaceError('Tu acceso de solo lectura fue modificado o revocado.');
+        return;
+      }
+      handleFirestoreError(err, OperationType.LIST, path);
+    };
 
     teams.forEach(team => {
       const shiftPath = teamSubColPath(uid, team.id, 'shiftTypes');
@@ -705,7 +918,7 @@ function TurnosProApp() {
             }));
 
             const seedKey = `${uid}::${team.id}`;
-            if (!seededAbsencesRef.current.has(seedKey) && shifts.length > 0) {
+            if (!isReadOnly && !seededAbsencesRef.current.has(seedKey) && shifts.length > 0) {
               const missing = DEFAULT_ABSENCE_SHIFTS.filter(abs => !shifts.some(s => s.id === abs.id));
               seededAbsencesRef.current.add(seedKey);
               if (missing.length > 0) {
@@ -730,9 +943,7 @@ function TurnosProApp() {
               return { ...prev, [team.id]: { ...curr, shiftTypes: shifts } };
             });
           },
-          err => {
-            handleFirestoreError(err, OperationType.LIST, shiftPath);
-          }
+          onListenerError(shiftPath)
         )
       );
 
@@ -745,6 +956,38 @@ function TurnosProApp() {
               id: d.id,
               ...(d.data() as Omit<TeamMember, 'id'>),
             }));
+
+            const migKey = `${uid}::${team.id}`;
+            if (!isReadOnly && !migratedEmpNumbersRef.current.has(migKey)) {
+              const withEmp = members.filter(
+                m => typeof m.employeeNumber === 'string' && m.employeeNumber.trim().length > 0
+              );
+              migratedEmpNumbersRef.current.add(migKey);
+              if (withEmp.length > 0) {
+                const batch = writeBatch(db);
+                withEmp.forEach(m => {
+                  const privRec: MemberPrivateInfo = {
+                    id: m.id,
+                    ownerId: uid,
+                    memberId: m.id,
+                    employeeNumber: clampStr(m.employeeNumber || '', 24),
+                  };
+                  batch.set(teamSubDoc(uid, team.id, 'memberPrivateInfo', m.id), privRec, {
+                    merge: true,
+                  });
+                  batch.set(
+                    teamSubDoc(uid, team.id, 'teamMembers', m.id),
+                    { employeeNumber: '' },
+                    { merge: true }
+                  );
+                });
+                batch.commit().catch(err => {
+                  migratedEmpNumbersRef.current.delete(migKey);
+                  console.error('employeeNumber migration error:', err);
+                });
+              }
+            }
+
             setWorkspaces(prev => {
               const curr = prev[team.id] || {
                 shiftTypes: [],
@@ -755,9 +998,7 @@ function TurnosProApp() {
               return { ...prev, [team.id]: { ...curr, teamMembers: members } };
             });
           },
-          err => {
-            handleFirestoreError(err, OperationType.LIST, memberPath);
-          }
+          onListenerError(memberPath)
         )
       );
 
@@ -784,64 +1025,86 @@ function TurnosProApp() {
               return { ...prev, [team.id]: { ...curr, schedules } };
             });
           },
-          err => {
-            handleFirestoreError(err, OperationType.LIST, schedPath);
-          }
+          onListenerError(schedPath)
         )
       );
 
-      const ledgerPath = teamSubColPath(uid, team.id, 'annualHourLedgers');
-      unsubs.push(
-        onSnapshot(
-          query(teamSubCol(uid, team.id, 'annualHourLedgers'), where('ownerId', '==', uid), limit(200)),
-          snap => {
-            const ledgers: AnnualHourLedger[] = snap.docs.map(d => ({
-              id: d.id,
-              ...(d.data() as Omit<AnnualHourLedger, 'id'>),
-            }));
-            setWorkspaces(prev => {
-              const curr = prev[team.id] || {
-                shiftTypes: [],
-                teamMembers: [],
-                schedules: [],
-                entries: [],
-                ledgers: [],
-              };
-              return { ...prev, [team.id]: { ...curr, ledgers } };
-            });
-          },
-          err => {
-            handleFirestoreError(err, OperationType.LIST, ledgerPath);
-          }
-        )
-      );
+      if (!isTechnicianOnly) {
+        const ledgerPath = teamSubColPath(uid, team.id, 'annualHourLedgers');
+        unsubs.push(
+          onSnapshot(
+            query(teamSubCol(uid, team.id, 'annualHourLedgers'), where('ownerId', '==', uid), limit(200)),
+            snap => {
+              const ledgers: AnnualHourLedger[] = snap.docs.map(d => ({
+                id: d.id,
+                ...(d.data() as Omit<AnnualHourLedger, 'id'>),
+              }));
+              setWorkspaces(prev => {
+                const curr = prev[team.id] || {
+                  shiftTypes: [],
+                  teamMembers: [],
+                  schedules: [],
+                  entries: [],
+                  ledgers: [],
+                };
+                return { ...prev, [team.id]: { ...curr, ledgers } };
+              });
+            },
+            onListenerError(ledgerPath)
+          )
+        );
 
-      const vacPlanPath = teamSubColPath(uid, team.id, 'annualVacationPlans');
-      unsubs.push(
-        onSnapshot(
-          query(teamSubCol(uid, team.id, 'annualVacationPlans'), where('ownerId', '==', uid), limit(200)),
-          snap => {
-            const vacationPlans: AnnualVacationPlan[] = snap.docs.map(d => ({
-              id: d.id,
-              ...(d.data() as Omit<AnnualVacationPlan, 'id'>),
-            }));
-            setWorkspaces(prev => {
-              const curr = prev[team.id] || {
-                shiftTypes: [],
-                teamMembers: [],
-                schedules: [],
-                entries: [],
-                ledgers: [],
-                vacationPlans: [],
-              };
-              return { ...prev, [team.id]: { ...curr, vacationPlans } };
-            });
-          },
-          err => {
-            handleFirestoreError(err, OperationType.LIST, vacPlanPath);
-          }
-        )
-      );
+        const vacPlanPath = teamSubColPath(uid, team.id, 'annualVacationPlans');
+        unsubs.push(
+          onSnapshot(
+            query(teamSubCol(uid, team.id, 'annualVacationPlans'), where('ownerId', '==', uid), limit(200)),
+            snap => {
+              const vacationPlans: AnnualVacationPlan[] = snap.docs.map(d => ({
+                id: d.id,
+                ...(d.data() as Omit<AnnualVacationPlan, 'id'>),
+              }));
+              setWorkspaces(prev => {
+                const curr = prev[team.id] || {
+                  shiftTypes: [],
+                  teamMembers: [],
+                  schedules: [],
+                  entries: [],
+                  ledgers: [],
+                  vacationPlans: [],
+                };
+                return { ...prev, [team.id]: { ...curr, vacationPlans } };
+              });
+            },
+            onListenerError(vacPlanPath)
+          )
+        );
+
+        const changesPath = teamSubColPath(uid, team.id, 'scheduleChanges');
+        unsubs.push(
+          onSnapshot(
+            query(teamSubCol(uid, team.id, 'scheduleChanges'), where('ownerId', '==', uid), limit(100)),
+            snap => {
+              const changes: ScheduleChangeLog[] = snap.docs.map(d => ({
+                id: d.id,
+                ...(d.data() as Omit<ScheduleChangeLog, 'id'>),
+              }));
+              setWorkspaces(prev => {
+                const curr = prev[team.id] || {
+                  shiftTypes: [],
+                  teamMembers: [],
+                  schedules: [],
+                  entries: [],
+                };
+                return { ...prev, [team.id]: { ...curr, changes } };
+              });
+            },
+            err => {
+              if (isReadOnly && (err as { code?: string })?.code === 'permission-denied') return;
+              handleFirestoreError(err, OperationType.LIST, changesPath);
+            }
+          )
+        );
+      }
 
       const entriesPath = entriesColPath(uid, team.id, weekId);
       unsubs.push(
@@ -863,8 +1126,53 @@ function TurnosProApp() {
               return { ...prev, [team.id]: { ...curr, entries } };
             });
           },
+          onListenerError(entriesPath)
+        )
+      );
+    });
+
+    return () => {
+      unsubs.forEach(u => u());
+    };
+  }, [authReady, user, workspaceOwnerUid, isReadOnly, isTechnicianOnly, teams, weekId]);
+
+  useEffect(() => {
+    if (!canViewEmployeeNumbers || !authReady || !user || user.isLocalDemo || !workspaceOwnerUid || teams.length === 0) {
+      setPrivateEmpNumbersByTeam({});
+      return;
+    }
+
+    const uid = workspaceOwnerUid;
+    const unsubs: Array<() => void> = [];
+
+    teams.forEach(team => {
+      const privPath = teamSubColPath(uid, team.id, 'memberPrivateInfo');
+      unsubs.push(
+        onSnapshot(
+          query(teamSubCol(uid, team.id, 'memberPrivateInfo'), where('ownerId', '==', uid), limit(200)),
+          snap => {
+            const map: Record<string, string> = {};
+            snap.docs.forEach(d => {
+              const data = d.data() as MemberPrivateInfo;
+              if (data.memberId && typeof data.employeeNumber === 'string') {
+                map[data.memberId] = data.employeeNumber;
+              }
+            });
+            setPrivateEmpNumbersByTeam(prev => ({
+              ...prev,
+              [team.id]: map,
+            }));
+          },
           err => {
-            handleFirestoreError(err, OperationType.LIST, entriesPath);
+            if (isReadOnly && (err as { code?: string })?.code === 'permission-denied') {
+              setPrivateEmpNumbersByTeam(prev => {
+                const next = { ...prev };
+                delete next[team.id];
+                return next;
+              });
+              return;
+            }
+            handleFirestoreError(err, OperationType.LIST, privPath);
           }
         )
       );
@@ -873,13 +1181,13 @@ function TurnosProApp() {
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [authReady, user, teams, weekId]);
+  }, [canViewEmployeeNumbers, authReady, user, workspaceOwnerUid, isReadOnly, teams]);
 
   useEffect(() => {
-    if (!authReady || !user || user.isLocalDemo || teams.length === 0) return;
+    if (!authReady || !user || user.isLocalDemo || !workspaceOwnerUid || teams.length === 0) return;
     if (scope !== 'mes' && tab !== 'nocturnidad' && !statsModal) return;
 
-    const uid = user.uid;
+    const uid = workspaceOwnerUid;
     const unsubs: Array<() => void> = [];
     teams.forEach(team => {
       monthRows.forEach(row => {
@@ -901,6 +1209,10 @@ function TurnosProApp() {
               }));
             },
             err => {
+              if (isReadOnly && (err as { code?: string })?.code === 'permission-denied') {
+                setWorkspaceError('Tu acceso de solo lectura fue modificado o revocado.');
+                return;
+              }
               handleFirestoreError(err, OperationType.LIST, path);
             }
           )
@@ -911,7 +1223,7 @@ function TurnosProApp() {
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [authReady, user, teams, scope, tab, monthRows, statsModal]);
+  }, [authReady, user, workspaceOwnerUid, isReadOnly, teams, scope, tab, monthRows, statsModal]);
 
   const activeTeamScheduleCount = activeTeam ? (workspaces[activeTeam.id]?.schedules || []).length : 0;
   const activeTeamCurrentEntriesCount = activeTeam ? (workspaces[activeTeam.id]?.entries || []).length : 0;
@@ -926,6 +1238,9 @@ function TurnosProApp() {
       setYearEntriesByTeam(prev => ({ ...prev, [teamId]: combined }));
       return;
     }
+
+    const uid = workspaceOwnerUid;
+    if (!uid) return;
 
     const schedules = workspaces[teamId]?.schedules || [];
     const minBoundary = `${accountingYear - 1}-12-20`;
@@ -947,7 +1262,7 @@ function TurnosProApp() {
     setLoadingYearEntries(true);
     Promise.all(
       targetWeekIds.map(wId =>
-        getDocs(query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500)))
+        getDocs(query(entriesCol(uid, teamId, wId), where('ownerId', '==', uid), limit(500)))
       )
     )
       .then(snaps => {
@@ -962,7 +1277,11 @@ function TurnosProApp() {
       })
       .catch(err => {
         if (!cancelled) {
-          handleFirestoreError(err, OperationType.LIST, entriesColPath(user.uid, teamId, weekId));
+          if (isReadOnly && (err as { code?: string })?.code === 'permission-denied') {
+            setWorkspaceError('Tu acceso de solo lectura fue modificado o revocado.');
+            return;
+          }
+          handleFirestoreError(err, OperationType.LIST, entriesColPath(uid, teamId, weekId));
         }
       })
       .finally(() => {
@@ -972,7 +1291,7 @@ function TurnosProApp() {
     return () => {
       cancelled = true;
     };
-  }, [tab, user, activeTeam?.id, accountingYear, activeTeamScheduleCount, activeTeamCurrentEntriesCount, entriesMutationTick]);
+  }, [tab, user, workspaceOwnerUid, isReadOnly, activeTeam?.id, accountingYear, activeTeamScheduleCount, activeTeamCurrentEntriesCount, entriesMutationTick]);
 
   useEffect(() => {
     setAiByTeam(prev => {
@@ -1020,7 +1339,7 @@ function TurnosProApp() {
     targetWeekLabel: string,
     patch: Partial<WeeklySchedule> = {}
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const wId = weekIdFromMonday(targetWeekStart);
     const existingSched = (workspaces[teamId]?.schedules || []).find(s => s.id === wId);
     const hasPatch = Object.keys(patch).length > 0;
@@ -1084,7 +1403,7 @@ function TurnosProApp() {
     targetWeekLabel = weekLabel,
     details?: { extraHours?: number; note?: string }
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const targetWeekId = weekIdFromMonday(targetWeekStart);
     const entryId = sanitizeId(`${member.id}__d${dayIndex}__${shiftTypeId}`);
     const currentEntries = user.isLocalDemo
@@ -1149,7 +1468,7 @@ function TurnosProApp() {
   };
 
   const deleteEntry = async (teamId: string, entryId: string, targetWeekId = weekId) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     if (user.isLocalDemo) {
       const store = localStoreRef.current;
       const list = store.entriesByTeamWeek[teamId]?.[targetWeekId] || [];
@@ -1176,7 +1495,7 @@ function TurnosProApp() {
     targetShiftId: string,
     targetMember: TeamMember
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const entries = workspaces[teamId]?.entries || [];
     const oldEntry = entries.find(e => e.id === entryId);
     if (!oldEntry) return;
@@ -1231,6 +1550,7 @@ function TurnosProApp() {
   };
 
   const offsetWeekHours = async (teamId: string, delta: number) => {
+    if (!user || isReadOnly) return;
     const ws = workspaces[teamId];
     if (!ws) return;
     const sched = ws.schedules.find(s => s.id === weekId);
@@ -1256,7 +1576,7 @@ function TurnosProApp() {
     delta: number,
     onlyActive: boolean
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const ws = workspaces[teamId];
     if (!ws) return;
     const list = sortTeamMembers(
@@ -1292,7 +1612,7 @@ function TurnosProApp() {
   };
 
   const reorderMembersDrag = async (teamId: string, dragId: string, dropId: string) => {
-    if (!user || dragId === dropId) return;
+    if (!user || isReadOnly || dragId === dropId) return;
     const ws = workspaces[teamId];
     if (!ws) return;
     const list = sortTeamMembers(ws.teamMembers);
@@ -1329,17 +1649,18 @@ function TurnosProApp() {
     teamId: string,
     data: Omit<TeamMember, 'id'> & { id?: string }
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const ws = workspaces[teamId];
     const id = data.id ? sanitizeId(data.id) : sanitizeId(`mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
     const sortOrder =
       typeof data.sortOrder === 'number' ? data.sortOrder : ws?.teamMembers.length || 0;
+    const cleanEmpNumber = clampStr(data.employeeNumber || '', 24);
     const record: TeamMember = {
       id,
       ownerId: user.uid,
       name: clampStr(data.name, 80),
       role: clampStr(data.role, 60),
-      employeeNumber: clampStr(data.employeeNumber || '', 24),
+      employeeNumber: user.isLocalDemo ? cleanEmpNumber : '',
       vacationAllowance: Math.max(0, Math.min(365, Number(data.vacationAllowance ?? 30))),
       allowedShiftIds: (data.allowedShiftIds || []).slice(0, 30),
       preferredShiftIds: (data.preferredShiftIds || []).slice(0, 30),
@@ -1362,14 +1683,23 @@ function TurnosProApp() {
 
     const docPath = `${teamSubColPath(user.uid, teamId, 'teamMembers')}/${id}`;
     try {
-      await setDoc(teamSubDoc(user.uid, teamId, 'teamMembers', id), record, { merge: true });
+      const batch = writeBatch(db);
+      batch.set(teamSubDoc(user.uid, teamId, 'teamMembers', id), record, { merge: true });
+      const privRec: MemberPrivateInfo = {
+        id,
+        ownerId: user.uid,
+        memberId: id,
+        employeeNumber: cleanEmpNumber,
+      };
+      batch.set(teamSubDoc(user.uid, teamId, 'memberPrivateInfo', id), privRec, { merge: true });
+      await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, docPath);
     }
   };
 
   const saveLedger = async (teamId: string, ledger: AnnualHourLedger) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const yearInt = Math.max(2020, Math.min(2100, Math.trunc(Number(ledger.year || accountingYear))));
     const cleanMemberId = sanitizeId(ledger.memberId);
     const id = ledgerIdFromYearMember(yearInt, cleanMemberId);
@@ -1440,7 +1770,7 @@ function TurnosProApp() {
     teamId: string,
     memberDays: Array<{ memberId: string; memberName: string; days: Record<string, string> }>
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const byWeekStart = new Map<
       string,
       Array<{ dayIndex: number; memberId: string; memberName: string; shiftTypeId: string }>
@@ -1501,7 +1831,7 @@ function TurnosProApp() {
       memberDays: Array<{ memberId: string; memberName: string; days: Record<string, string> }>;
     }
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const ws = workspaces[teamId];
     if (!ws) return;
 
@@ -1580,7 +1910,7 @@ function TurnosProApp() {
       applyToSchedules?: boolean;
     }
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const yearInt = Math.max(2020, Math.min(2100, Math.trunc(Number(params.year || vacationsYear))));
     const cleanMemberId = sanitizeId(params.member.id);
     const planId = vacationPlanIdFromYearMember(yearInt, cleanMemberId);
@@ -1628,7 +1958,7 @@ function TurnosProApp() {
   };
 
   const clearYearVacationPlans = async (teamId: string, targetYear: number) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const ws = workspaces[teamId];
     if (!ws) return;
     const plansForYear = (ws.vacationPlans || []).filter(p => Number(p.year) === targetYear);
@@ -1655,7 +1985,7 @@ function TurnosProApp() {
   };
 
   const enableTardeNightHours = async (teamId: string) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const ws = workspaces[teamId];
     if (!ws) return;
     const targets = ws.shiftTypes.filter(isTardeShiftMissingNight);
@@ -1703,7 +2033,7 @@ function TurnosProApp() {
   };
 
   const loadSsttShifts = async (teamId: string) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     if (user.isLocalDemo) {
       const wsLocal = localStoreRef.current.workspaces[teamId];
       if (!wsLocal) return;
@@ -1734,7 +2064,7 @@ function TurnosProApp() {
 
   const loadSsttTemplate = async (teamId: string): Promise<Map<string, TeamMember>> => {
     const memberByPresetId = new Map<string, TeamMember>();
-    if (!user) return memberByPresetId;
+    if (!user || isReadOnly) return memberByPresetId;
     await loadSsttShifts(teamId);
 
     const existingMembers = workspaces[teamId]?.teamMembers || [];
@@ -1786,10 +2116,25 @@ function TurnosProApp() {
     try {
       const batch = writeBatch(db);
       prepared.forEach(m => {
-        batch.set(teamSubDoc(user.uid, teamId, 'teamMembers', m.id), m, { merge: true });
+        const cleanEmp = clampStr(m.employeeNumber || '', 24);
+        batch.set(
+          teamSubDoc(user.uid, teamId, 'teamMembers', m.id),
+          { ...m, employeeNumber: '' },
+          { merge: true }
+        );
+        const privRec: MemberPrivateInfo = {
+          id: m.id,
+          ownerId: user.uid,
+          memberId: m.id,
+          employeeNumber: cleanEmp,
+        };
+        batch.set(teamSubDoc(user.uid, teamId, 'memberPrivateInfo', m.id), privRec, {
+          merge: true,
+        });
       });
       removedMemberIds.forEach(rmId => {
         batch.delete(teamSubDoc(user.uid, teamId, 'teamMembers', rmId));
+        batch.delete(teamSubDoc(user.uid, teamId, 'memberPrivateInfo', rmId));
       });
       await batch.commit();
     } catch (err) {
@@ -1799,7 +2144,7 @@ function TurnosProApp() {
   };
 
   const loadJanuary2027Preset = async (teamId: string) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const memberByPresetId = await loadSsttTemplate(teamId);
     const { entriesByWeekId, janDayIndicesByWeekId } = buildJanuary2027Entries(user.uid, memberByPresetId);
 
@@ -1856,7 +2201,7 @@ function TurnosProApp() {
   };
 
   const deleteMember = async (teamId: string, memberId: string) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     if (user.isLocalDemo) {
       const store = localStoreRef.current;
       store.workspaces[teamId].teamMembers = store.workspaces[teamId].teamMembers.filter(
@@ -1867,7 +2212,10 @@ function TurnosProApp() {
     }
     const docPath = `${teamSubColPath(user.uid, teamId, 'teamMembers')}/${sanitizeId(memberId)}`;
     try {
-      await deleteDoc(teamSubDoc(user.uid, teamId, 'teamMembers', memberId));
+      const batch = writeBatch(db);
+      batch.delete(teamSubDoc(user.uid, teamId, 'teamMembers', memberId));
+      batch.delete(teamSubDoc(user.uid, teamId, 'memberPrivateInfo', memberId));
+      await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, docPath);
     }
@@ -1890,7 +2238,7 @@ function TurnosProApp() {
     teamId: string,
     data: Omit<ShiftType, 'id' | 'sortOrder' | 'active'>
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const ws = workspaces[teamId];
     const isAbs = isAbsenceShift({
       ...data,
@@ -1930,7 +2278,7 @@ function TurnosProApp() {
   };
 
   const updateShift = async (teamId: string, shiftId: string, patch: Partial<ShiftType>) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     if (user.isLocalDemo) {
       const list = localStoreRef.current.workspaces[teamId].shiftTypes;
       const idx = list.findIndex(s => s.id === shiftId);
@@ -1947,7 +2295,7 @@ function TurnosProApp() {
   };
 
   const deleteShift = async (teamId: string, shiftId: string) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     if (user.isLocalDemo) {
       localStoreRef.current.workspaces[teamId].shiftTypes = localStoreRef.current.workspaces[
         teamId
@@ -1983,7 +2331,7 @@ function TurnosProApp() {
   };
 
   const createTeam = async (name: string) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const id = sanitizeId(`eq_${Date.now().toString(36)}`);
     const newTeam: Team = {
       id,
@@ -2024,7 +2372,7 @@ function TurnosProApp() {
   };
 
   const renameTeam = async (teamId: string, name: string) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     if (user.isLocalDemo) {
       const t = localStoreRef.current.teams.find(x => x.id === teamId);
       if (t) t.name = clampStr(name, 80);
@@ -2064,12 +2412,14 @@ function TurnosProApp() {
       return;
     }
 
+    const uid = workspaceOwnerUid;
+    if (!uid) return;
     try {
       const schedules = workspaces[teamId]?.schedules || [];
       const weekIds = Array.from(new Set([weekId, ...schedules.map(s => s.id)]));
       const snaps = await Promise.all(
         weekIds.map(wId =>
-          getDocs(query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500)))
+          getDocs(query(entriesCol(uid, teamId, wId), where('ownerId', '==', uid), limit(500)))
         )
       );
       const combined: ScheduleEntry[] = [];
@@ -2080,7 +2430,11 @@ function TurnosProApp() {
       });
       setAllStatsEntries(combined);
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, entriesColPath(user.uid, teamId, weekId));
+      if (isReadOnly && (err as { code?: string })?.code === 'permission-denied') {
+        setWorkspaceError('Tu acceso de solo lectura fue modificado o revocado.');
+      } else {
+        handleFirestoreError(err, OperationType.LIST, entriesColPath(uid, teamId, weekId));
+      }
     } finally {
       setStatsModal(prev => (prev ? { ...prev, loading: false } : prev));
     }
@@ -2180,7 +2534,7 @@ function TurnosProApp() {
   };
 
   const confirmClearModal = async () => {
-    if (!user || !clearModal) return;
+    if (!user || isReadOnly || !clearModal) return;
     const { teamId, scope: targetScope, targetGroup } = clearModal;
     setClearModal(prev => (prev ? { ...prev, clearing: true, errorMsg: null } : prev));
 
@@ -2202,6 +2556,12 @@ function TurnosProApp() {
           teamWeeks[w.weekId] = list.filter(e => !shouldDelete(e.memberId, e.dayIndex, w.weekStart));
         });
         syncLocalDemoToReact(weekId, monthRows);
+        await logScheduleChange(
+          teamId,
+          'clear',
+          `Vaciado ${targetScope === 'mes' ? 'de mes' : 'de semana'} (${targetGroup})`,
+          targetScope === 'mes' ? monthLabel : weekLabel
+        );
         setClearModal(null);
         return;
       }
@@ -2222,6 +2582,12 @@ function TurnosProApp() {
           await batch.commit();
         }
       }
+      await logScheduleChange(
+        teamId,
+        'clear',
+        `Vaciado ${targetScope === 'mes' ? 'de mes' : 'de semana'} (${targetGroup})`,
+        targetScope === 'mes' ? monthLabel : weekLabel
+      );
       setClearModal(null);
     } catch (err) {
       setClearModal(prev =>
@@ -2359,7 +2725,7 @@ function TurnosProApp() {
     useLocalRulesOnly: boolean,
     targetGroup: PlanTargetGroup = 'all'
   ) => {
-    if (!user) return;
+    if (!user || isReadOnly) return;
     const ws = workspaces[teamId];
     const ai = getAiState(teamId);
     if (!ws) return;
@@ -2618,9 +2984,11 @@ function TurnosProApp() {
         return result;
       }
 
+      const uid = workspaceOwnerUid;
+      if (!uid) return result;
       const snaps = await Promise.all(
         weekIds.map(wId =>
-          getDocs(query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500))).then(
+          getDocs(query(entriesCol(uid, teamId, wId), where('ownerId', '==', uid), limit(500))).then(
             snap => ({
               wId,
               entries: snap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<ScheduleEntry, 'id'>) })),
@@ -2633,7 +3001,7 @@ function TurnosProApp() {
       });
       return result;
     },
-    [user]
+    [user, workspaceOwnerUid]
   );
 
   const inspectMonthAbsences = useCallback(
@@ -2818,8 +3186,8 @@ function TurnosProApp() {
       onProgress: (msg: string) => void;
     }
   ): Promise<MonthPlanReport> => {
-    if (!user) {
-      throw new Error('Debes iniciar sesión para guardar el cuadrante.');
+    if (!user || isReadOnly) {
+      throw new Error('Debes iniciar sesión como propietario para guardar el cuadrante.');
     }
     const ws = workspaces[teamId];
     if (!ws) {
@@ -3359,8 +3727,395 @@ function TurnosProApp() {
     syncLocalDemoToReact(weekId, monthRows);
   };
 
+  const logScheduleChange = async (
+    teamId: string,
+    action: ScheduleChangeLog['action'],
+    summary: string,
+    targetWeekLabel?: string
+  ) => {
+    if (!user || isReadOnly) return;
+    const logId = sanitizeId(`chg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+    const record: ScheduleChangeLog = {
+      id: logId,
+      ownerId: user.uid,
+      timestamp: new Date().toISOString().slice(0, 19),
+      actorEmail: clampStr(user.email || user.displayName || 'Propietario', 200),
+      action,
+      summary: clampStr(summary, 300),
+      ...(targetWeekLabel ? { weekLabel: clampStr(targetWeekLabel, 80) } : {}),
+    };
+    if (user.isLocalDemo) {
+      const wsLocal = localStoreRef.current.workspaces[teamId];
+      if (!wsLocal) return;
+      if (!wsLocal.changes) wsLocal.changes = [];
+      wsLocal.changes = [record, ...wsLocal.changes].slice(0, 100);
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+    try {
+      await setDoc(teamSubDoc(user.uid, teamId, 'scheduleChanges', logId), record);
+    } catch (err) {
+      console.error('scheduleChanges log error:', err);
+    }
+  };
+
+  const handleConfirmSwap = async (
+    teamId: string,
+    params: {
+      memberA: TeamMember;
+      memberB: TeamMember;
+      dates: string[];
+      existingByWeek: Record<string, ScheduleEntry[]>;
+      summaryText: string;
+    }
+  ) => {
+    if (!user || isReadOnly) return;
+    const { memberA, memberB, dates, existingByWeek, summaryText } = params;
+    const byWeek = new Map<string, { weekStart: string; dates: Array<{ iso: string; dayIndex: number }> }>();
+    dates.forEach(iso => {
+      const dt = parseIsoDate(iso);
+      const mon = getMondayIso(dt);
+      const wId = weekIdFromMonday(mon);
+      const dIdx = (dt.getDay() + 6) % 7;
+      if (!byWeek.has(wId)) byWeek.set(wId, { weekStart: mon, dates: [] });
+      byWeek.get(wId)!.dates.push({ iso, dayIndex: dIdx });
+    });
+
+    for (const [wId, info] of byWeek.entries()) {
+      const curList = existingByWeek[wId] || [];
+      const daySet = new Set(info.dates.map(d => d.dayIndex));
+      const kept = curList.filter(
+        e => !(daySet.has(Number(e.dayIndex)) && (e.memberId === memberA.id || e.memberId === memberB.id))
+      );
+      const added: ScheduleEntry[] = [];
+      info.dates.forEach(({ dayIndex }) => {
+        const eA = curList.find(e => e.memberId === memberA.id && Number(e.dayIndex) === dayIndex);
+        const eB = curList.find(e => e.memberId === memberB.id && Number(e.dayIndex) === dayIndex);
+        if (eB) {
+          added.push({
+            ...eB,
+            id: sanitizeId(`${memberA.id}__d${dayIndex}__${eB.shiftTypeId}`),
+            ownerId: user.uid,
+            weekId: wId,
+            memberId: memberA.id,
+            memberName: clampStr(memberA.name, 80),
+          });
+        }
+        if (eA) {
+          added.push({
+            ...eA,
+            id: sanitizeId(`${memberB.id}__d${dayIndex}__${eA.shiftTypeId}`),
+            ownerId: user.uid,
+            weekId: wId,
+            memberId: memberB.id,
+            memberName: clampStr(memberB.name, 80),
+          });
+        }
+      });
+      await saveWeekEntriesBatch(teamId, info.weekStart, formatWeekLabel(info.weekStart), [...kept, ...added]);
+    }
+
+    await logScheduleChange(teamId, 'swap', summaryText, scope === 'mes' ? monthLabel : weekLabel);
+    if (user.isLocalDemo) {
+      syncLocalDemoToReact(weekId, monthRows);
+    }
+  };
+
+  const getPublishStatusForActive = (): 'published' | 'partial' | 'draft' => {
+    if (!activeTeam) return 'draft';
+    const scheds = workspaces[activeTeam.id]?.schedules || [];
+    const targetIds = scope === 'mes' ? monthRows.map(r => r.weekId) : [weekId];
+    if (targetIds.length === 0) return 'draft';
+    const pubCount = targetIds.filter(id => scheds.find(s => s.id === id)?.status === 'published').length;
+    if (pubCount === targetIds.length) return 'published';
+    if (pubCount > 0) return 'partial';
+    return 'draft';
+  };
+
+  const handleTogglePublishActive = async () => {
+    if (!user || isReadOnly || !activeTeam) return;
+    const currentStatus = getPublishStatusForActive();
+    const nextStatus: 'draft' | 'published' = currentStatus === 'published' ? 'draft' : 'published';
+    const targets =
+      scope === 'mes'
+        ? monthRows.map(r => ({ weekStart: r.weekStart, label: r.label }))
+        : [{ weekStart, label: weekLabel }];
+
+    for (const t of targets) {
+      await ensureScheduleDoc(activeTeam.id, t.weekStart, t.label, { status: nextStatus });
+    }
+    await logScheduleChange(
+      activeTeam.id,
+      nextStatus === 'published' ? 'publish' : 'unpublish',
+      nextStatus === 'published'
+        ? `Publicado ${scope === 'mes' ? `el mes ${monthLabel}` : `la semana ${weekLabel}`}`
+        : `Pasado a borrador ${scope === 'mes' ? `el mes ${monthLabel}` : `la semana ${weekLabel}`}`,
+      scope === 'mes' ? monthLabel : weekLabel
+    );
+  };
+
+  const handleBuildBackup = async (): Promise<TurnosProBackupPayload> => {
+    if (!user || isReadOnly) {
+      throw new Error('Solo el propietario puede exportar copias de seguridad.');
+    }
+    const dataByTeam: TurnosProBackupPayload['dataByTeam'] = {};
+    for (const t of teams) {
+      const ws = displayWorkspaces[t.id] || workspaces[t.id] || {
+        shiftTypes: [],
+        teamMembers: [],
+        schedules: [],
+        entries: [],
+        ledgers: [],
+        vacationPlans: [],
+      };
+      const entriesByWeek: Record<string, ScheduleEntry[]> = {};
+      if (user.isLocalDemo) {
+        const localWeeks = localStoreRef.current.entriesByTeamWeek[t.id] || {};
+        Object.entries(localWeeks).forEach(([wId, list]) => {
+          entriesByWeek[wId] = [...list];
+        });
+      } else {
+        const weekIds = Array.from(new Set(ws.schedules.map(s => s.id)));
+        const loaded = await readTeamWeeksEntries(t.id, weekIds);
+        Object.assign(entriesByWeek, loaded);
+      }
+      dataByTeam[t.id] = {
+        shiftTypes: ws.shiftTypes || [],
+        teamMembers: ws.teamMembers || [],
+        schedules: ws.schedules || [],
+        entriesByWeek,
+        ledgers: ws.ledgers || [],
+        vacationPlans: ws.vacationPlans || [],
+      };
+    }
+    return {
+      app: 'TurnosPro',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      teams,
+      dataByTeam,
+    };
+  };
+
+  const handleRestoreBackup = async (payload: TurnosProBackupPayload) => {
+    if (!user || isReadOnly) return;
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      store.teams = payload.teams.map(t => ({ ...t, ownerId: user.uid }));
+      payload.teams.forEach(t => {
+        const d = payload.dataByTeam[t.id];
+        if (!d) return;
+        store.workspaces[t.id] = {
+          shiftTypes: (d.shiftTypes || []).map(s => ({ ...s, ownerId: user.uid })),
+          teamMembers: (d.teamMembers || []).map(m => ({ ...m, ownerId: user.uid })),
+          schedules: (d.schedules || []).map(s => ({ ...s, ownerId: user.uid })),
+          entries: [],
+          ledgers: (d.ledgers || []).map(l => ({ ...l, ownerId: user.uid })),
+          vacationPlans: (d.vacationPlans || []).map(v => ({ ...v, ownerId: user.uid })),
+        };
+        store.entriesByTeamWeek[t.id] = d.entriesByWeek || {};
+      });
+      syncLocalDemoToReact(weekId, monthRows);
+      await logScheduleChange(teams[0]?.id || DEFAULT_TEAM_ID, 'restore', 'Copia JSON restaurada en modo local');
+      return;
+    }
+
+    const uid = user.uid;
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+    payload.teams.forEach(t => {
+      const tid = sanitizeId(t.id);
+      ops.push(b =>
+        b.set(
+          doc(db, 'users', uid, 'teams', tid),
+          {
+            id: tid,
+            ownerId: uid,
+            name: clampStr(t.name, 80),
+            description: clampStr(t.description || '', 300),
+            isDefault: Boolean(t.isDefault),
+          },
+          { merge: true }
+        )
+      );
+      const d = payload.dataByTeam[t.id];
+      if (!d) return;
+
+      (d.shiftTypes || []).forEach(sh => {
+        const sid = sanitizeId(sh.id);
+        ops.push(b => b.set(teamSubDoc(uid, tid, 'shiftTypes', sid), { ...sh, id: sid, ownerId: uid }, { merge: true }));
+      });
+      (d.teamMembers || []).forEach(m => {
+        const mid = sanitizeId(m.id);
+        const emp = clampStr(m.employeeNumber || '', 24);
+        ops.push(b =>
+          b.set(teamSubDoc(uid, tid, 'teamMembers', mid), { ...m, id: mid, ownerId: uid, employeeNumber: '' }, { merge: true })
+        );
+        ops.push(b =>
+          b.set(
+            teamSubDoc(uid, tid, 'memberPrivateInfo', mid),
+            { id: mid, ownerId: uid, memberId: mid, employeeNumber: emp },
+            { merge: true }
+          )
+        );
+      });
+      (d.ledgers || []).forEach(l => {
+        const lid = sanitizeId(l.id);
+        ops.push(b => b.set(teamSubDoc(uid, tid, 'annualHourLedgers', lid), { ...l, id: lid, ownerId: uid }, { merge: true }));
+      });
+      (d.vacationPlans || []).forEach(v => {
+        const vid = sanitizeId(v.id);
+        ops.push(b => b.set(teamSubDoc(uid, tid, 'annualVacationPlans', vid), { ...v, id: vid, ownerId: uid }, { merge: true }));
+      });
+      (d.schedules || []).forEach(s => {
+        const wid = sanitizeId(s.id);
+        const cleanSched: WeeklySchedule = {
+          id: wid,
+          ownerId: uid,
+          weekStart: s.weekStart,
+          label: clampStr(s.label || s.weekStart, 80),
+          status: s.status === 'published' ? 'published' : 'draft',
+          ...(s.instructions ? { instructions: clampStr(s.instructions, 1000) } : {}),
+          ...(s.summary ? { summary: clampStr(s.summary, 800) } : {}),
+          ...(s.shiftOverrides ? { shiftOverrides: s.shiftOverrides } : {}),
+        };
+        ops.push(b => b.set(teamSubDoc(uid, tid, 'weeklySchedules', wid), cleanSched, { merge: true }));
+      });
+      Object.entries(d.entriesByWeek || {}).forEach(([wId, list]) => {
+        const wid = sanitizeId(wId);
+        (list || []).forEach(e => {
+          const eid = sanitizeId(e.id);
+          ops.push(b =>
+            b.set(
+              entryDoc(uid, tid, wid, eid),
+              {
+                ...e,
+                id: eid,
+                ownerId: uid,
+                weekId: wid,
+                note: clampStr(e.note || '', 300),
+              },
+              { merge: true }
+            )
+          );
+        });
+      });
+    });
+
+    for (let i = 0; i < ops.length; i += 350) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 350).forEach(fn => fn(batch));
+      await batch.commit();
+    }
+
+    const firstTeamId = payload.teams[0]?.id || activeTeam?.id || DEFAULT_TEAM_ID;
+    await logScheduleChange(firstTeamId, 'restore', `Copia JSON restaurada (${payload.exportedAt.slice(0, 10)})`);
+  };
+
+  const handleAddViewer = async (params: {
+    viewerEmail: string;
+    viewerName: string;
+    canViewEmployeeNumbers: boolean;
+    accessScope: ViewerAccessScope;
+    linkedMemberId: string;
+  }) => {
+    if (!user || user.isLocalDemo || isReadOnly) return;
+    const cleanEmail = normalizeViewerEmail(params.viewerEmail);
+    const viewerKey = emailToViewerKey(cleanEmail);
+    const inviteId = buildViewerInviteId(user.uid, cleanEmail);
+    const nowIso = new Date().toISOString().slice(0, 19);
+    const safeScope: ViewerAccessScope =
+      params.accessScope === 'cuadrante_only' ? 'cuadrante_only' : 'full';
+    const safeEmpNum = safeScope === 'full' ? Boolean(params.canViewEmployeeNumbers) : false;
+    const safeLinked = safeScope === 'cuadrante_only' ? clampStr(params.linkedMemberId, 128) : '';
+
+    const viewerDoc: AuthorizedViewer = {
+      id: viewerKey,
+      ownerId: user.uid,
+      viewerEmail: cleanEmail,
+      viewerName: clampStr(params.viewerName, 120),
+      canViewEmployeeNumbers: safeEmpNum,
+      accessScope: safeScope,
+      linkedMemberId: safeLinked,
+      active: true,
+      updatedAt: nowIso,
+    };
+
+    const inviteDoc: ViewerInvite = {
+      id: inviteId,
+      ownerId: user.uid,
+      ownerEmail: clampStr(user.email || '', 200),
+      ownerDisplayName: clampStr(user.displayName || user.email || 'Propietario', 120),
+      viewerEmail: cleanEmail,
+      viewerName: clampStr(params.viewerName, 120),
+      canViewEmployeeNumbers: safeEmpNum,
+      accessScope: safeScope,
+      linkedMemberId: safeLinked,
+      active: true,
+      updatedAt: nowIso,
+    };
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', user.uid, 'authorizedViewers', viewerKey), viewerDoc);
+    batch.set(doc(db, 'viewerInvites', inviteId), inviteDoc);
+    await batch.commit();
+  };
+
+  const handleUpdateViewer = async (
+    viewer: AuthorizedViewer,
+    patch: {
+      canViewEmployeeNumbers?: boolean;
+      accessScope?: ViewerAccessScope;
+      linkedMemberId?: string;
+      active?: boolean;
+    }
+  ) => {
+    if (!user || user.isLocalDemo || isReadOnly) return;
+    const nowIso = new Date().toISOString().slice(0, 19);
+    const inviteId = buildViewerInviteId(user.uid, viewer.viewerEmail);
+    const updatePayload: Record<string, unknown> = { updatedAt: nowIso };
+    if (patch.canViewEmployeeNumbers !== undefined) {
+      updatePayload.canViewEmployeeNumbers = Boolean(patch.canViewEmployeeNumbers);
+    }
+    if (patch.accessScope !== undefined) {
+      updatePayload.accessScope = patch.accessScope;
+    }
+    if (patch.linkedMemberId !== undefined) {
+      updatePayload.linkedMemberId = clampStr(patch.linkedMemberId, 128);
+    }
+    if (patch.active !== undefined) {
+      updatePayload.active = Boolean(patch.active);
+    }
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', user.uid, 'authorizedViewers', viewer.id), updatePayload, {
+      merge: true,
+    });
+    batch.set(doc(db, 'viewerInvites', inviteId), updatePayload, { merge: true });
+    await batch.commit();
+  };
+
+  const handleDeleteViewer = async (viewer: AuthorizedViewer) => {
+    if (!user || user.isLocalDemo || isReadOnly) return;
+    const inviteId = buildViewerInviteId(user.uid, viewer.viewerEmail);
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', user.uid, 'authorizedViewers', viewer.id));
+    batch.delete(doc(db, 'viewerInvites', inviteId));
+    await batch.commit();
+  };
+
   const handleLogout = async () => {
     setWorkspaceError(null);
+    setSelectedViewerOwnerId(null);
+    setSharedWorkspaces([]);
+    setAuthorizedViewers([]);
+    setViewerAccessModalOpen(false);
+    setSwapModalOpen(false);
+    setBalanceModalOpen(false);
+    setBackupModalOpen(false);
+    setMyShiftsMode(false);
+    setPrivateEmpNumbersByTeam({});
+    autoSelectedViewerRef.current = null;
     if (user?.isLocalDemo) {
       sessionStorage.removeItem('turnospro_demo_session');
       setUser(null);
@@ -3453,7 +4208,7 @@ function TurnosProApp() {
     );
   }
 
-  const activeWs: TeamWorkspace = (activeTeam && workspaces[activeTeam.id]) || {
+  const activeWs: TeamWorkspace = (activeTeam && displayWorkspaces[activeTeam.id]) || {
     shiftTypes: [],
     teamMembers: [],
     schedules: [],
@@ -3466,7 +4221,20 @@ function TurnosProApp() {
       <TopNav
         user={user}
         tab={tab}
-        onSelectTab={setTab}
+        isReadOnly={isReadOnly}
+        isTechnicianOnly={isTechnicianOnly}
+        sharedWorkspaces={sharedWorkspaces}
+        selectedWorkspaceOwnerId={selectedViewerOwnerId || undefined}
+        onSelectWorkspaceOwner={ownerId => {
+          setWorkspaceError(null);
+          setSelectedViewerOwnerId(ownerId);
+        }}
+        onOpenViewerAccess={() => setViewerAccessModalOpen(true)}
+        onOpenBackup={() => setBackupModalOpen(true)}
+        onSelectTab={nextTab => {
+          if (isTechnicianOnly && nextTab !== 'cuadrante') return;
+          setTab(nextTab);
+        }}
         onSwitchAccount={() => handleGoogleLogin(false)}
         onLogout={handleLogout}
       />
@@ -3497,6 +4265,14 @@ function TurnosProApp() {
           teams={teams}
           activeTeam={activeTeam}
           viewMode={viewMode}
+          readOnly={isReadOnly}
+          isTechnicianOnly={isTechnicianOnly}
+          myShiftsMode={myShiftsMode}
+          onToggleMyShiftsMode={() => setMyShiftsMode(prev => !prev)}
+          onOpenSwap={!isReadOnly ? () => setSwapModalOpen(true) : undefined}
+          onOpenBalance={!isTechnicianOnly ? () => setBalanceModalOpen(true) : undefined}
+          publishStatus={activeTeam ? getPublishStatusForActive() : undefined}
+          onTogglePublish={!isReadOnly && activeTeam ? handleTogglePublishActive : undefined}
           onChangeScope={setScope}
           onSelectWeek={selectWeek}
           onStepMonth={stepMonth}
@@ -3508,8 +4284,8 @@ function TurnosProApp() {
             exportSchedulePdf({
               scope,
               teams: visibleTeams,
-              workspaces,
-              monthEntries,
+              workspaces: displayWorkspaces,
+              monthEntries: displayMonthEntries,
               weekStart,
               weekId,
               weekLabel,
@@ -3517,19 +4293,46 @@ function TurnosProApp() {
               monthRows,
             })
           }
-          onOpenPlanMonth={activeTeam ? () => setMonthPlanModalTeamId(activeTeam.id) : undefined}
-          onSelectTeam={teamId => setActiveTeamId(teamId)}
-          onOpenRenameTeam={team =>
-            setTeamModal({ mode: 'rename', teamId: team.id, initialName: team.name })
+          onOpenPlanMonth={
+            !isReadOnly && activeTeam ? () => setMonthPlanModalTeamId(activeTeam.id) : undefined
           }
-          onOpenNewTeam={() => setTeamModal({ mode: 'create', initialName: '' })}
+          onSelectTeam={teamId => setActiveTeamId(teamId)}
+          onOpenRenameTeam={team => {
+            if (isReadOnly) return;
+            setTeamModal({ mode: 'rename', teamId: team.id, initialName: team.name });
+          }}
+          onOpenNewTeam={() => {
+            if (isReadOnly) return;
+            setTeamModal({ mode: 'create', initialName: '' });
+          }}
           onChangeViewMode={setViewMode}
         />
 
-        {tab === 'cuadrante' && scope === 'semana' && (
+        {tab === 'cuadrante' && myShiftsMode && activeTeam && (
+          <MyShiftsView
+            team={activeTeam}
+            ws={activeWs}
+            monthLabel={monthLabel}
+            monthRows={monthRows}
+            teamMonthEntries={displayMonthEntries[activeTeam.id] || {}}
+            selectedMemberId={myShiftsMemberId}
+            lockedMemberId={linkedMemberId || undefined}
+            hideDraftWeeks={isTechnicianOnly}
+            onSelectMemberId={id => {
+              setMyShiftsMemberId(id);
+              try {
+                localStorage.setItem('turnospro_my_member', id);
+              } catch {
+                // ignore storage errors
+              }
+            }}
+          />
+        )}
+
+        {tab === 'cuadrante' && !myShiftsMode && scope === 'semana' && (
           <div className="space-y-8">
             {visibleTeams.map((team, idx) => {
-              const ws = workspaces[team.id] || {
+              const ws = displayWorkspaces[team.id] || {
                 shiftTypes: [],
                 teamMembers: [],
                 schedules: [],
@@ -3542,6 +4345,7 @@ function TurnosProApp() {
                   team={team}
                   teamIndex={idx}
                   ws={ws}
+                  readOnly={isReadOnly}
                   weekStart={weekStart}
                   weekId={weekId}
                   weekLabel={weekLabel}
@@ -3612,10 +4416,10 @@ function TurnosProApp() {
           </div>
         )}
 
-        {tab === 'cuadrante' && scope === 'mes' && (
+        {tab === 'cuadrante' && !myShiftsMode && scope === 'mes' && (
           <div className="space-y-8">
             {visibleTeams.map((team, idx) => {
-              const ws = workspaces[team.id] || {
+              const ws = displayWorkspaces[team.id] || {
                 shiftTypes: [],
                 teamMembers: [],
                 schedules: [],
@@ -3627,9 +4431,10 @@ function TurnosProApp() {
                   team={team}
                   teamIndex={idx}
                   ws={ws}
+                  readOnly={isReadOnly}
                   monthLabel={monthLabel}
                   monthRows={monthRows}
-                  teamMonthEntries={monthEntries[team.id] || {}}
+                  teamMonthEntries={displayMonthEntries[team.id] || {}}
                   roleFilter={roleFilterByTeam[team.id] || 'all'}
                   sortMode={Boolean(sortModeByTeam[team.id])}
                   selectedMonthShift={selectedMonthShift}
@@ -3669,24 +4474,29 @@ function TurnosProApp() {
           </div>
         )}
 
-        {tab === 'nocturnidad' && activeTeam && (
+        {!isTechnicianOnly && tab === 'nocturnidad' && activeTeam && (
           <NightControlTab
             team={activeTeam}
             ws={activeWs}
+            readOnly={isReadOnly}
+            canViewEmployeeNumbers={canViewEmployeeNumbers}
             monthLabel={monthLabel}
             monthRows={monthRows}
             teamMonthEntries={monthEntries[activeTeam.id] || {}}
             onStepMonth={stepMonth}
             onResetCurrentMonth={resetCurrentMonth}
             onEnableTardeNightHours={() => enableTardeNightHours(activeTeam.id)}
-            onOpenMonthPicker={picker => setMonthPicker(picker)}
+            onOpenMonthPicker={picker => {
+              if (!isReadOnly) setMonthPicker(picker);
+            }}
           />
         )}
 
-        {tab === 'contabilidad' && activeTeam && (
+        {!isTechnicianOnly && tab === 'contabilidad' && activeTeam && (
           <AccountingTab
             team={activeTeam}
             ws={activeWs}
+            readOnly={isReadOnly}
             year={accountingYear}
             onChangeYear={setAccountingYear}
             yearEntries={yearEntriesByTeam[activeTeam.id] || []}
@@ -3695,10 +4505,11 @@ function TurnosProApp() {
           />
         )}
 
-        {tab === 'vacaciones' && activeTeam && (
+        {!isTechnicianOnly && tab === 'vacaciones' && activeTeam && (
           <VacationsTab
             team={activeTeam}
             ws={activeWs}
+            readOnly={isReadOnly}
             year={vacationsYear}
             onChangeYear={setVacationsYear}
             onSaveVacationPlans={params => saveVacationPlans(activeTeam.id, params)}
@@ -3707,10 +4518,12 @@ function TurnosProApp() {
           />
         )}
 
-        {tab === 'equipo' && activeTeam && (
+        {!isTechnicianOnly && tab === 'equipo' && activeTeam && (
           <TeamTab
             team={activeTeam}
             ws={activeWs}
+            readOnly={isReadOnly}
+            canViewEmployeeNumbers={canViewEmployeeNumbers}
             onAddMember={() => setMemberModal({ teamId: activeTeam.id, memberId: null })}
             onEditMember={mId => setMemberModal({ teamId: activeTeam.id, memberId: mId })}
             onDeleteMember={mId => deleteMember(activeTeam.id, mId)}
@@ -3728,10 +4541,11 @@ function TurnosProApp() {
           />
         )}
 
-        {tab === 'turnos' && activeTeam && (
+        {!isTechnicianOnly && tab === 'turnos' && activeTeam && (
           <ShiftsTab
             team={activeTeam}
             ws={activeWs}
+            readOnly={isReadOnly}
             onNewShift={() => setShiftModal({ teamId: activeTeam.id, mode: 'new_shift' })}
             onNewAbsence={() => setShiftModal({ teamId: activeTeam.id, mode: 'new_absence' })}
             onEditTime={sId =>
@@ -3746,7 +4560,7 @@ function TurnosProApp() {
           />
         )}
 
-        {tab === 'historial' && activeTeam && (
+        {!isTechnicianOnly && tab === 'historial' && activeTeam && (
           <HistoryTab
             team={activeTeam}
             ws={activeWs}
@@ -3760,10 +4574,10 @@ function TurnosProApp() {
         )}
       </main>
 
-      {cellPicker && workspaces[cellPicker.teamId] && (
+      {!isReadOnly && cellPicker && displayWorkspaces[cellPicker.teamId] && (
         <CellPickerModal
           picker={cellPicker}
-          ws={workspaces[cellPicker.teamId]}
+          ws={displayWorkspaces[cellPicker.teamId]}
           weekStart={weekStart}
           weekId={weekId}
           onAssign={(sId, m, details) =>
@@ -3782,10 +4596,10 @@ function TurnosProApp() {
         />
       )}
 
-      {monthPicker && workspaces[monthPicker.teamId] && (
+      {!isReadOnly && monthPicker && displayWorkspaces[monthPicker.teamId] && (
         <MonthPickerModal
           picker={monthPicker}
-          ws={workspaces[monthPicker.teamId]}
+          ws={displayWorkspaces[monthPicker.teamId]}
           monthEntries={monthEntries[monthPicker.teamId] || {}}
           onAssign={(sId, m, details) =>
             setMemberDayShift(
@@ -3803,7 +4617,7 @@ function TurnosProApp() {
         />
       )}
 
-      {aiWeeksModalTeamId && (
+      {!isReadOnly && aiWeeksModalTeamId && (
         <AiWeeksModal
           team={teams.find(t => t.id === aiWeeksModalTeamId) || teams[0]}
           weekStart={weekStart}
@@ -3821,10 +4635,10 @@ function TurnosProApp() {
         />
       )}
 
-      {monthPlanModalTeamId && workspaces[monthPlanModalTeamId] && (
+      {!isReadOnly && monthPlanModalTeamId && displayWorkspaces[monthPlanModalTeamId] && (
         <MonthPlanModal
           team={teams.find(t => t.id === monthPlanModalTeamId) || teams[0]}
-          ws={workspaces[monthPlanModalTeamId]}
+          ws={displayWorkspaces[monthPlanModalTeamId]}
           currentMonthCursor={monthCursor}
           initialInstructions={getAiState(monthPlanModalTeamId).instructions || ''}
           initialRotationOptions={getAiState(monthPlanModalTeamId).rotationOptions}
@@ -3846,11 +4660,11 @@ function TurnosProApp() {
         />
       )}
 
-      {statsModal && workspaces[statsModal.teamId] && (
+      {statsModal && displayWorkspaces[statsModal.teamId] && (
         <StatsModal
           modal={statsModal}
           team={teams.find(t => t.id === statsModal.teamId) || teams[0]}
-          ws={workspaces[statsModal.teamId]}
+          ws={displayWorkspaces[statsModal.teamId]}
           weekStart={weekStart}
           weekId={weekId}
           weekLabel={weekLabel}
@@ -3873,13 +4687,13 @@ function TurnosProApp() {
         />
       )}
 
-      {clearModal && (
+      {!isReadOnly && clearModal && (
         <ClearScheduleModal
           modal={clearModal}
           team={teams.find(t => t.id === clearModal.teamId) || teams[0]}
           weekLabel={weekLabel}
           monthLabel={monthLabel}
-          hasPiscineros={(workspaces[clearModal.teamId]?.teamMembers || []).some(isPiscineroMember)}
+          hasPiscineros={(displayWorkspaces[clearModal.teamId]?.teamMembers || []).some(isPiscineroMember)}
           onChangeTargetGroup={group =>
             setClearModal(prev =>
               prev
@@ -3900,27 +4714,27 @@ function TurnosProApp() {
         />
       )}
 
-      {memberModal && workspaces[memberModal.teamId] && (
+      {!isReadOnly && memberModal && displayWorkspaces[memberModal.teamId] && (
         <MemberModal
           modal={memberModal}
           team={teams.find(t => t.id === memberModal.teamId) || teams[0]}
-          ws={workspaces[memberModal.teamId]}
+          ws={displayWorkspaces[memberModal.teamId]}
           onSave={data => saveMember(memberModal.teamId, data)}
           onClose={() => setMemberModal(null)}
         />
       )}
 
-      {shiftModal && workspaces[shiftModal.teamId] && (
+      {!isReadOnly && shiftModal && displayWorkspaces[shiftModal.teamId] && (
         <ShiftModal
           modal={shiftModal}
-          ws={workspaces[shiftModal.teamId]}
+          ws={displayWorkspaces[shiftModal.teamId]}
           onCreateShift={data => createShift(shiftModal.teamId, data)}
           onUpdateShift={(sId, patch) => updateShift(shiftModal.teamId, sId, patch)}
           onClose={() => setShiftModal(null)}
         />
       )}
 
-      {teamModal && (
+      {!isReadOnly && teamModal && (
         <TeamModal
           modal={teamModal}
           onSave={name => {
@@ -3928,6 +4742,48 @@ function TurnosProApp() {
             else if (teamModal.teamId) renameTeam(teamModal.teamId, name);
           }}
           onClose={() => setTeamModal(null)}
+        />
+      )}
+
+      {!isReadOnly && !user.isLocalDemo && viewerAccessModalOpen && (
+        <ViewerAccessModal
+          viewers={authorizedViewers}
+          members={activeWs.teamMembers}
+          onAddViewer={handleAddViewer}
+          onUpdateViewer={handleUpdateViewer}
+          onDeleteViewer={handleDeleteViewer}
+          onClose={() => setViewerAccessModalOpen(false)}
+        />
+      )}
+
+      {!isReadOnly && swapModalOpen && activeTeam && (
+        <ShiftSwapModal
+          team={activeTeam}
+          ws={activeWs}
+          defaultDateIso={weekStart}
+          monthEntries={monthEntries[activeTeam.id] || {}}
+          onReadWeeks={weekIds => readTeamWeeksEntries(activeTeam.id, weekIds)}
+          onConfirmSwap={params => handleConfirmSwap(activeTeam.id, params)}
+          onClose={() => setSwapModalOpen(false)}
+        />
+      )}
+
+      {!isTechnicianOnly && balanceModalOpen && activeTeam && (
+        <BalancePanelModal
+          team={activeTeam}
+          ws={activeWs}
+          monthLabel={monthLabel}
+          monthRows={monthRows}
+          teamMonthEntries={monthEntries[activeTeam.id] || {}}
+          onClose={() => setBalanceModalOpen(false)}
+        />
+      )}
+
+      {!isReadOnly && backupModalOpen && (
+        <BackupModal
+          onBuildBackup={handleBuildBackup}
+          onRestoreBackup={handleRestoreBackup}
+          onClose={() => setBackupModalOpen(false)}
         />
       )}
     </div>

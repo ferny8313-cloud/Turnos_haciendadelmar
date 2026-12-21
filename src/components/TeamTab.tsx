@@ -14,6 +14,8 @@ interface TeamTabProps {
   onReorderMembersDrag: (dragId: string, dropId: string) => void;
   onLoadSsttTemplate: () => Promise<void> | void;
   onLoadJanuary2027: () => Promise<void> | void;
+  readOnly?: boolean;
+  canViewEmployeeNumbers?: boolean;
 }
 
 export const TeamTab: React.FC<TeamTabProps> = ({
@@ -27,6 +29,8 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   onReorderMembersDrag,
   onLoadSsttTemplate,
   onLoadJanuary2027,
+  readOnly = false,
+  canViewEmployeeNumbers = true,
 }) => {
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -64,41 +68,47 @@ export const TeamTab: React.FC<TeamTabProps> = ({
         <div>
           <h2 className="text-base font-bold text-slate-900">Equipo · {team.name}</h2>
           <p className="text-xs text-slate-500">
-            Gestiona personal, nº de empleado, bolsa de vacaciones, cargos y orden en el cuadrante.
+            {readOnly
+              ? 'Vista de solo lectura del personal, cargos y turnos permitidos.'
+              : canViewEmployeeNumbers
+              ? 'Gestiona personal, nº de empleado, bolsa de vacaciones, cargos y orden en el cuadrante.'
+              : 'Gestiona personal, bolsa de vacaciones, cargos y orden en el cuadrante.'}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={loadingJan2027 || loadingPreset}
-            onClick={async () => {
-              setLoadingJan2027(true);
-              try {
-                await onLoadJanuary2027();
-              } finally {
-                setLoadingJan2027(false);
-              }
-            }}
-            className="px-3.5 py-2 text-xs font-medium border border-[#c59316]/50 bg-[#fef9e7] text-[#7c5800] rounded-lg hover:bg-[#fcf2ce] disabled:opacity-50 cursor-pointer"
-          >
-            {loadingJan2027 ? 'Cargando Ene 2027...' : 'Cargar plantilla + Ene 2027'}
-          </button>
-          <button
-            type="button"
-            disabled={loadingPreset || loadingJan2027}
-            onClick={handleLoadPreset}
-            className="px-3.5 py-2 text-xs font-medium border border-[#006356]/30 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#deebe7] disabled:opacity-50 cursor-pointer"
-          >
-            {loadingPreset ? 'Actualizando plantilla...' : 'Cargar plantilla SSTT + Piscina (13)'}
-          </button>
-          <button
-            type="button"
-            onClick={onAddMember}
-            className="px-4 py-2 text-xs font-medium bg-[#006356] text-white rounded-lg hover:bg-[#004d43] cursor-pointer"
-          >
-            + Añadir persona
-          </button>
-        </div>
+        {!readOnly && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loadingJan2027 || loadingPreset}
+              onClick={async () => {
+                setLoadingJan2027(true);
+                try {
+                  await onLoadJanuary2027();
+                } finally {
+                  setLoadingJan2027(false);
+                }
+              }}
+              className="px-3.5 py-2 text-xs font-medium border border-[#c59316]/50 bg-[#fef9e7] text-[#7c5800] rounded-lg hover:bg-[#fcf2ce] disabled:opacity-50 cursor-pointer"
+            >
+              {loadingJan2027 ? 'Cargando Ene 2027...' : 'Cargar plantilla + Ene 2027'}
+            </button>
+            <button
+              type="button"
+              disabled={loadingPreset || loadingJan2027}
+              onClick={handleLoadPreset}
+              className="px-3.5 py-2 text-xs font-medium border border-[#006356]/30 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#deebe7] disabled:opacity-50 cursor-pointer"
+            >
+              {loadingPreset ? 'Actualizando plantilla...' : 'Cargar plantilla SSTT + Piscina (13)'}
+            </button>
+            <button
+              type="button"
+              onClick={onAddMember}
+              className="px-4 py-2 text-xs font-medium bg-[#006356] text-white rounded-lg hover:bg-[#004d43] cursor-pointer"
+            >
+              + Añadir persona
+            </button>
+          </div>
+        )}
       </div>
 
       {sortedMembers.length > 0 && (distinctRoles.length > 0 || hasNoRole) && (
@@ -192,32 +202,34 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                   }`}
                 >
                   <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <div className="flex flex-col gap-0.5 pt-0.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => onMoveMemberOrder(member.id, -1, false)}
-                        title="Subir"
-                        className="px-1.5 py-0.5 text-[10px] leading-none rounded border border-slate-200 bg-white hover:bg-[#edf3f1] disabled:opacity-30 cursor-pointer"
-                      >
-                        ▲
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === filteredMembers.length - 1}
-                        onClick={() => onMoveMemberOrder(member.id, 1, false)}
-                        title="Bajar"
-                        className="px-1.5 py-0.5 text-[10px] leading-none rounded border border-slate-200 bg-white hover:bg-[#edf3f1] disabled:opacity-30 cursor-pointer"
-                      >
-                        ▼
-                      </button>
-                    </div>
+                    {!readOnly && (
+                      <div className="flex flex-col gap-0.5 pt-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => onMoveMemberOrder(member.id, -1, false)}
+                          title="Subir"
+                          className="px-1.5 py-0.5 text-[10px] leading-none rounded border border-slate-200 bg-white hover:bg-[#edf3f1] disabled:opacity-30 cursor-pointer"
+                        >
+                          ▲
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === filteredMembers.length - 1}
+                          onClick={() => onMoveMemberOrder(member.id, 1, false)}
+                          title="Bajar"
+                          className="px-1.5 py-0.5 text-[10px] leading-none rounded border border-slate-200 bg-white hover:bg-[#edf3f1] disabled:opacity-30 cursor-pointer"
+                        >
+                          ▼
+                        </button>
+                      </div>
+                    )}
 
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold text-slate-900">{member.name}</span>
                         <RoleBadge role={member.role} />
-                        {member.employeeNumber && (
+                        {canViewEmployeeNumbers && member.employeeNumber && (
                           <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-mono-tabular text-slate-700">
                             Nº {member.employeeNumber}
                           </span>
@@ -275,41 +287,45 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                     >
                       Conteo
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onEditMember(member.id)}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium cursor-pointer"
-                    >
-                      Editar
-                    </button>
-                    {isConfirmDel ? (
-                      <div className="flex items-center gap-1">
+                    {!readOnly && (
+                      <>
                         <button
                           type="button"
-                          onClick={() => {
-                            onDeleteMember(member.id);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-medium cursor-pointer"
+                          onClick={() => onEditMember(member.id)}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium cursor-pointer"
                         >
-                          Confirmar
+                          Editar
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 cursor-pointer"
-                        >
-                          No
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(member.id)}
-                        className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 font-medium cursor-pointer"
-                      >
-                        Eliminar
-                      </button>
+                        {isConfirmDel ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteMember(member.id);
+                                setConfirmDeleteId(null);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-medium cursor-pointer"
+                            >
+                              Confirmar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 cursor-pointer"
+                            >
+                              No
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(member.id)}
+                            className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 font-medium cursor-pointer"
+                          >
+                            Eliminar
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>

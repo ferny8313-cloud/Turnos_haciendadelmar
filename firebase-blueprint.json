@@ -11,6 +11,54 @@
       },
       "required": ["uid", "email", "displayName"]
     },
+    "AuthorizedViewer": {
+      "title": "AuthorizedViewer",
+      "description": "Read-only viewer grant managed by the workspace owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewerEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "viewerName": { "type": "string", "maxLength": 120 },
+        "canViewEmployeeNumbers": { "type": "boolean" },
+        "accessScope": { "type": "string", "enum": ["full", "cuadrante_only"] },
+        "linkedMemberId": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "ownerId", "viewerEmail", "viewerName", "canViewEmployeeNumbers", "active", "updatedAt"]
+    },
+    "ViewerInvite": {
+      "title": "ViewerInvite",
+      "description": "Discovery index allowing an authorized Google account to locate a shared read-only workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "ownerDisplayName": { "type": "string", "maxLength": 120 },
+        "viewerEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "viewerName": { "type": "string", "maxLength": 120 },
+        "canViewEmployeeNumbers": { "type": "boolean" },
+        "accessScope": { "type": "string", "enum": ["full", "cuadrante_only"] },
+        "linkedMemberId": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "ownerId", "ownerEmail", "ownerDisplayName", "viewerEmail", "viewerName", "canViewEmployeeNumbers", "active", "updatedAt"]
+    },
+    "MemberPrivateInfo": {
+      "title": "MemberPrivateInfo",
+      "description": "Restricted PII split from TeamMember (employee number) readable only by the owner or viewers explicitly granted canViewEmployeeNumbers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employeeNumber": { "type": "string", "maxLength": 24 }
+      },
+      "required": ["id", "ownerId", "memberId", "employeeNumber"]
+    },
     "Team": {
       "title": "Team",
       "description": "Scheduling team owned by a user.",
@@ -49,7 +97,7 @@
     },
     "TeamMember": {
       "title": "TeamMember",
-      "description": "Team member with role, weekly limits, and shift constraints.",
+      "description": "Team member with role, weekly limits, and shift constraints. Employee number is isolated in MemberPrivateInfo.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -133,12 +181,63 @@
         "days": { "type": "object" }
       },
       "required": ["id", "ownerId", "year", "memberId", "memberName", "sourceFileName", "updatedAt", "days"]
+    },
+    "ScheduleChangeLog": {
+      "title": "ScheduleChangeLog",
+      "description": "Audit log entry describing a schedule edit, swap, publish/unpublish, clear, or restore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "enum": ["edit", "swap", "publish", "unpublish", "clear", "plan", "restore"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "weekLabel": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["id", "ownerId", "timestamp", "actorEmail", "action", "summary"]
+    },
+    "PublicTechLink": {
+      "title": "PublicTechLink",
+      "description": "Capability-token link allowing technicians to view published schedules without a Google account. Unguessable 32-96 char token, revocable by pausing or deleting.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 32, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "linkedMemberId": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "availableMonths": { "type": "array" }
+      },
+      "required": ["id", "ownerId", "label", "linkedMemberId", "active", "updatedAt", "availableMonths"]
+    },
+    "PublicTechMonth": {
+      "title": "PublicTechMonth",
+      "description": "Minimized published-only monthly schedule snapshot served via a PublicTechLink token (zero employee numbers, accounting, or draft weeks).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[0-9]{4}-[0-1][0-9]$" },
+        "token": { "type": "string", "minLength": 32, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "teams": { "type": "object" }
+      },
+      "required": ["id", "token", "ownerId", "updatedAt", "teams"]
     }
   },
   "firestore": {
+    "/viewerInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/ViewerInvite" },
+      "description": "Lookup index enabling invited verified Google accounts to discover shared read-only workspaces."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user account profile."
+    },
+    "/users/{userId}/authorizedViewers/{viewerKey}": {
+      "schema": { "$ref": "#/entities/AuthorizedViewer" },
+      "description": "Authorized read-only viewers and their employee-number visibility flags."
     },
     "/users/{userId}/teams/{teamId}": {
       "schema": { "$ref": "#/entities/Team" },
@@ -151,6 +250,10 @@
     "/users/{userId}/teamMembers/{memberId}": {
       "schema": { "$ref": "#/entities/TeamMember" },
       "description": "Members for the default team."
+    },
+    "/users/{userId}/memberPrivateInfo/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberPrivateInfo" },
+      "description": "Private employee numbers for the default team."
     },
     "/users/{userId}/annualHourLedgers/{ledgerId}": {
       "schema": { "$ref": "#/entities/AnnualHourLedger" },
@@ -172,6 +275,10 @@
       "schema": { "$ref": "#/entities/TeamMember" },
       "description": "Members for an extra team."
     },
+    "/users/{userId}/teams/{teamId}/memberPrivateInfo/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberPrivateInfo" },
+      "description": "Private employee numbers for an extra team."
+    },
     "/users/{userId}/teams/{teamId}/annualHourLedgers/{ledgerId}": {
       "schema": { "$ref": "#/entities/AnnualHourLedger" },
       "description": "Annual hour accounting ledgers for an extra team."
@@ -191,6 +298,22 @@
     "/users/{userId}/teams/{teamId}/annualVacationPlans/{planId}": {
       "schema": { "$ref": "#/entities/AnnualVacationPlan" },
       "description": "Annual vacation/absence calendar plans for an extra team."
+    },
+    "/users/{userId}/scheduleChanges/{logId}": {
+      "schema": { "$ref": "#/entities/ScheduleChangeLog" },
+      "description": "Audit change log for the default team."
+    },
+    "/users/{userId}/teams/{teamId}/scheduleChanges/{logId}": {
+      "schema": { "$ref": "#/entities/ScheduleChangeLog" },
+      "description": "Audit change log for an extra team."
+    },
+    "/publicTechLinks/{token}": {
+      "schema": { "$ref": "#/entities/PublicTechLink" },
+      "description": "Unguessable capability-token links for technicians to consult published schedules without signing in."
+    },
+    "/publicTechLinks/{token}/months/{monthKey}": {
+      "schema": { "$ref": "#/entities/PublicTechMonth" },
+      "description": "Published-only monthly snapshot for a capability-token technician link."
     }
   }
 }

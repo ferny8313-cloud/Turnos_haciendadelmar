@@ -150,6 +150,7 @@ export interface TeamWorkspace {
   entries: ScheduleEntry[];
   ledgers?: AnnualHourLedger[];
   vacationPlans?: AnnualVacationPlan[];
+  changes?: ScheduleChangeLog[];
 }
 
 export interface GroupRuleProfile {
@@ -278,4 +279,89 @@ export interface AppUser {
   email: string | null;
   displayName: string | null;
   isLocalDemo?: boolean;
+}
+
+export type ViewerAccessScope = 'full' | 'cuadrante_only';
+
+export interface AuthorizedViewer {
+  id: string;
+  ownerId: string;
+  viewerEmail: string;
+  viewerName: string;
+  canViewEmployeeNumbers: boolean;
+  accessScope?: ViewerAccessScope;
+  linkedMemberId?: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface ViewerInvite {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  ownerDisplayName: string;
+  viewerEmail: string;
+  viewerName: string;
+  canViewEmployeeNumbers: boolean;
+  accessScope?: ViewerAccessScope;
+  linkedMemberId?: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface MemberPrivateInfo {
+  id: string;
+  ownerId: string;
+  memberId: string;
+  employeeNumber: string;
+}
+
+export interface ScheduleChangeLog {
+  id: string;
+  ownerId: string;
+  timestamp: string;
+  actorEmail: string;
+  action: 'edit' | 'swap' | 'publish' | 'unpublish' | 'clear' | 'plan' | 'restore';
+  summary: string;
+  weekLabel?: string;
+}
+
+export interface PublicTechLink {
+  id: string;
+  ownerId: string;
+  label: string;
+  linkedMemberId: string;
+  active: boolean;
+  updatedAt: string;
+  availableMonths: string[];
+}
+
+export interface PublicTechMemberLite {
+  id: string;
+  name: string;
+  role: string;
+}
+
+export interface PublicTechDayCell {
+  c: string;
+  s: string;
+  e: string;
+  col: string;
+  a: boolean;
+  n?: number;
+  nt?: string;
+}
+
+export interface PublicTechTeamMonth {
+  name: string;
+  members: PublicTechMemberLite[];
+  days: Record<string, Record<string, PublicTechDayCell>>;
+}
+
+export interface PublicTechMonth {
+  id: string;
+  token: string;
+  ownerId: string;
+  updatedAt: string;
+  teams: Record<string, PublicTechTeamMonth>;
 }

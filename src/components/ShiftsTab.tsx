@@ -19,6 +19,7 @@ interface ShiftsTabProps {
   onDeleteShift: (shiftId: string) => void;
   onEnableTardeNightHours: () => Promise<void> | void;
   onLoadSsttShifts: () => Promise<void> | void;
+  readOnly?: boolean;
 }
 
 export const ShiftsTab: React.FC<ShiftsTabProps> = ({
@@ -31,6 +32,7 @@ export const ShiftsTab: React.FC<ShiftsTabProps> = ({
   onDeleteShift,
   onEnableTardeNightHours,
   onLoadSsttShifts,
+  readOnly = false,
 }) => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
@@ -100,55 +102,57 @@ export const ShiftsTab: React.FC<ShiftsTabProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
-          {!absence && (
-            <>
+        {!readOnly && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+            {!absence && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onEditTime(shift.id)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium cursor-pointer"
+                >
+                  Cambiar horario
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onEditNight(shift.id)}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#006356]/30 bg-[#edf3f1] text-[#004d43] hover:bg-[#deebe7] font-medium cursor-pointer"
+                >
+                  Nocturnidad
+                </button>
+              </>
+            )}
+            {isConfirmDel ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteShift(shift.id);
+                    setConfirmDeleteId(null);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-medium cursor-pointer"
+                >
+                  Confirmar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 cursor-pointer"
+                >
+                  No
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={() => onEditTime(shift.id)}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium cursor-pointer"
+                onClick={() => setConfirmDeleteId(shift.id)}
+                className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 font-medium cursor-pointer"
               >
-                Cambiar horario
+                Eliminar
               </button>
-              <button
-                type="button"
-                onClick={() => onEditNight(shift.id)}
-                className="px-2.5 py-1.5 rounded-lg border border-[#006356]/30 bg-[#edf3f1] text-[#004d43] hover:bg-[#deebe7] font-medium cursor-pointer"
-              >
-                Nocturnidad
-              </button>
-            </>
-          )}
-          {isConfirmDel ? (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  onDeleteShift(shift.id);
-                  setConfirmDeleteId(null);
-                }}
-                className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-medium cursor-pointer"
-              >
-                Confirmar
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteId(null)}
-                className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 cursor-pointer"
-              >
-                No
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmDeleteId(shift.id)}
-              className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 font-medium cursor-pointer"
-            >
-              Eliminar
-            </button>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -162,40 +166,42 @@ export const ShiftsTab: React.FC<ShiftsTabProps> = ({
             Configura horarios base, cobertura mínima/máxima, horas nocturnas (22:00–06:00) y códigos SSTT.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={busyAction}
-            onClick={async () => {
-              setBusyAction(true);
-              try {
-                await onLoadSsttShifts();
-              } finally {
-                setBusyAction(false);
-              }
-            }}
-            className="px-3.5 py-2 text-xs font-medium border border-[#006356]/30 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#deebe7] cursor-pointer"
-          >
-            Cargar códigos SSTT
-          </button>
-          <button
-            type="button"
-            onClick={onNewAbsence}
-            className="px-3.5 py-2 text-xs font-medium border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
-          >
-            + Nuevo estado / ausencia
-          </button>
-          <button
-            type="button"
-            onClick={onNewShift}
-            className="px-4 py-2 text-xs font-medium bg-[#006356] text-white rounded-lg hover:bg-[#004d43] cursor-pointer"
-          >
-            + Nuevo turno
-          </button>
-        </div>
+        {!readOnly && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={async () => {
+                setBusyAction(true);
+                try {
+                  await onLoadSsttShifts();
+                } finally {
+                  setBusyAction(false);
+                }
+              }}
+              className="px-3.5 py-2 text-xs font-medium border border-[#006356]/30 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#deebe7] cursor-pointer"
+            >
+              Cargar códigos SSTT
+            </button>
+            <button
+              type="button"
+              onClick={onNewAbsence}
+              className="px-3.5 py-2 text-xs font-medium border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              + Nuevo estado / ausencia
+            </button>
+            <button
+              type="button"
+              onClick={onNewShift}
+              className="px-4 py-2 text-xs font-medium bg-[#006356] text-white rounded-lg hover:bg-[#004d43] cursor-pointer"
+            >
+              + Nuevo turno
+            </button>
+          </div>
+        )}
       </div>
 
-      {missingTardeNight && (
+      {!readOnly && missingTardeNight && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
           <span>
             Hay turnos con horario de tarde hasta las 00:00 sin cómputo automático de 2 h nocturnas (22:00–06:00).

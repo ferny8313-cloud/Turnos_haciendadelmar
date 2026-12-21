@@ -56,6 +56,7 @@ interface AccountingTabProps {
   yearEntries: ScheduleEntry[];
   loadingYearEntries: boolean;
   onSaveLedger: (ledger: AnnualHourLedger) => Promise<void> | void;
+  readOnly?: boolean;
 }
 
 function formatNum(val: number): string {
@@ -71,6 +72,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   yearEntries,
   loadingYearEntries,
   onSaveLedger,
+  readOnly = false,
 }) => {
   const [selectedMemberId, setSelectedMemberId] = useState<string>('all');
   const [editingCell, setEditingCell] = useState<{
@@ -511,15 +513,24 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                           >
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                if (readOnly && !hasNote) return;
                                 setEditingNoteModal({
                                   member,
                                   monthKey: mKey,
                                   note: ledger.months?.[mKey]?.note || '',
-                                })
+                                });
+                              }}
+                              title={
+                                readOnly
+                                  ? hasNote
+                                    ? `Nota: ${ledger.months?.[mKey]?.note}`
+                                    : mLabel
+                                  : hasNote
+                                  ? `Nota: ${ledger.months?.[mKey]?.note}`
+                                  : 'Añadir nota de mes'
                               }
-                              title={hasNote ? `Nota: ${ledger.months?.[mKey]?.note}` : 'Añadir nota de mes'}
-                              className="hover:text-[#006356] cursor-pointer"
+                              className={readOnly && !hasNote ? '' : 'hover:text-[#006356] cursor-pointer'}
                             >
                               {mLabel}
                             </button>
@@ -571,6 +582,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                               <td
                                 key={mKey}
                                 onClick={() => {
+                                  if (readOnly) return;
                                   if (!isEditing) {
                                     setEditingCell({
                                       memberId: member.id,
@@ -581,7 +593,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                   }
                                 }}
                                 title={
-                                  concept.isExtraRow && isSynced
+                                  readOnly
+                                    ? ''
+                                    : concept.isExtraRow && isSynced
                                     ? 'Horas extra anotadas en los turnos del cuadrante (se multiplican ×1,75; clic para ajustar o borrar para volver a automático)'
                                     : concept.isNightRow && isSynced
                                     ? 'Calculado desde el cuadrante (clic para ajustar manualmente)'
@@ -589,7 +603,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                     ? 'Días de vacaciones (V) tomados según los turnos del cuadrante (clic para ajustar o borrar para volver a automático)'
                                     : 'Clic para editar'
                                 }
-                                className={`px-1 py-1 text-center font-mono-tabular border-r border-slate-200 cursor-pointer hover:bg-[#edf3f1] ${
+                                className={`px-1 py-1 text-center font-mono-tabular border-r border-slate-200 ${
+                                  readOnly ? '' : 'cursor-pointer hover:bg-[#edf3f1]'
+                                } ${
                                   concept.isExtraRow && isSynced
                                     ? 'bg-[#fef9e7] text-[#7c5800]'
                                     : (concept.isNightRow || concept.isVacRow) && isSynced
@@ -649,50 +665,58 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                 <span className="font-semibold text-slate-800">
                                   {formatNum(Math.max(0, fmAllowance - rowSum))}/
                                 </span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={500}
-                                  value={fmAllowance}
-                                  onChange={e =>
-                                    setDraftAllowances(prev => ({
-                                      ...prev,
-                                      [`${member.id}_fm`]: Number(e.target.value),
-                                    }))
-                                  }
-                                  onBlur={e =>
-                                    onSaveLedger({
-                                      ...ledger,
-                                      fuerzasMayorAllowance: Math.max(0, Math.min(500, Number(e.target.value || 0))),
-                                    })
-                                  }
-                                  className="w-10 text-center rounded border border-slate-200 bg-white px-0.5 py-0.5 text-[11px]"
-                                />
+                                {readOnly ? (
+                                  <span className="text-[11px] text-slate-600">{fmAllowance}</span>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={500}
+                                    value={fmAllowance}
+                                    onChange={e =>
+                                      setDraftAllowances(prev => ({
+                                        ...prev,
+                                        [`${member.id}_fm`]: Number(e.target.value),
+                                      }))
+                                    }
+                                    onBlur={e =>
+                                      onSaveLedger({
+                                        ...ledger,
+                                        fuerzasMayorAllowance: Math.max(0, Math.min(500, Number(e.target.value || 0))),
+                                      })
+                                    }
+                                    className="w-10 text-center rounded border border-slate-200 bg-white px-0.5 py-0.5 text-[11px]"
+                                  />
+                                )}
                               </div>
                             ) : concept.hasAllowance === 'vacacionesAllowance' ? (
                               <div className="flex items-center justify-center gap-1">
                                 <span className="font-semibold text-emerald-800">
                                   {formatNum(Math.max(0, vacAllowance - rowSum))}/
                                 </span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={365}
-                                  value={vacAllowance}
-                                  onChange={e =>
-                                    setDraftAllowances(prev => ({
-                                      ...prev,
-                                      [`${member.id}_vac`]: Number(e.target.value),
-                                    }))
-                                  }
-                                  onBlur={e =>
-                                    onSaveLedger({
-                                      ...ledger,
-                                      vacacionesAllowance: Math.max(0, Math.min(365, Number(e.target.value || 0))),
-                                    })
-                                  }
-                                  className="w-10 text-center rounded border border-slate-200 bg-white px-0.5 py-0.5 text-[11px]"
-                                />
+                                {readOnly ? (
+                                  <span className="text-[11px] text-slate-600">{vacAllowance}</span>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={365}
+                                    value={vacAllowance}
+                                    onChange={e =>
+                                      setDraftAllowances(prev => ({
+                                        ...prev,
+                                        [`${member.id}_vac`]: Number(e.target.value),
+                                      }))
+                                    }
+                                    onBlur={e =>
+                                      onSaveLedger({
+                                        ...ledger,
+                                        vacacionesAllowance: Math.max(0, Math.min(365, Number(e.target.value || 0))),
+                                      })
+                                    }
+                                    className="w-10 text-center rounded border border-slate-200 bg-white px-0.5 py-0.5 text-[11px]"
+                                  />
+                                )}
                               </div>
                             ) : (
                               ''
@@ -703,22 +727,28 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                               rowSpan={CONCEPT_ROWS.length}
                               className="px-2 py-2 text-center align-middle bg-white border-l border-slate-200"
                             >
-                              <input
-                                type="text"
-                                maxLength={40}
-                                value={apVal}
-                                placeholder="dd/mm/aaaa"
-                                onChange={e =>
-                                  setDraftApDates(prev => ({ ...prev, [member.id]: e.target.value }))
-                                }
-                                onBlur={e => {
-                                  const nextVal = e.target.value.trim().slice(0, 40);
-                                  if (nextVal !== (ledger.apDate || '')) {
-                                    onSaveLedger({ ...ledger, apDate: nextVal });
+                              {readOnly ? (
+                                <span className="text-[11px] font-mono-tabular text-slate-600">
+                                  {apVal || '—'}
+                                </span>
+                              ) : (
+                                <input
+                                  type="text"
+                                  maxLength={40}
+                                  value={apVal}
+                                  placeholder="dd/mm/aaaa"
+                                  onChange={e =>
+                                    setDraftApDates(prev => ({ ...prev, [member.id]: e.target.value }))
                                   }
-                                }}
-                                className="w-20 text-center rounded border border-slate-200 px-1 py-1 text-[11px] font-mono-tabular"
-                              />
+                                  onBlur={e => {
+                                    const nextVal = e.target.value.trim().slice(0, 40);
+                                    if (nextVal !== (ledger.apDate || '')) {
+                                      onSaveLedger({ ...ledger, apDate: nextVal });
+                                    }
+                                  }}
+                                  className="w-20 text-center rounded border border-slate-200 px-1 py-1 text-[11px] font-mono-tabular"
+                                />
+                              )}
                             </td>
                           )}
                         </tr>
@@ -765,11 +795,12 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             <textarea
               rows={3}
               maxLength={200}
+              readOnly={readOnly}
               value={editingNoteModal.note}
               onChange={e =>
                 setEditingNoteModal(prev => (prev ? { ...prev, note: e.target.value } : prev))
               }
-              placeholder="Ej. Guardia fin de semana + compensación..."
+              placeholder={readOnly ? 'Sin nota' : 'Ej. Guardia fin de semana + compensación...'}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
             />
             <div className="flex justify-end gap-2">
@@ -778,22 +809,24 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                 onClick={() => setEditingNoteModal(null)}
                 className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 cursor-pointer"
               >
-                Cancelar
+                {readOnly ? 'Cerrar' : 'Cancelar'}
               </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await saveMonthNote(
-                    editingNoteModal.member,
-                    editingNoteModal.monthKey,
-                    editingNoteModal.note
-                  );
-                  setEditingNoteModal(null);
-                }}
-                className="px-3.5 py-1.5 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white font-semibold cursor-pointer"
-              >
-                Guardar nota
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await saveMonthNote(
+                      editingNoteModal.member,
+                      editingNoteModal.monthKey,
+                      editingNoteModal.note
+                    );
+                    setEditingNoteModal(null);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white font-semibold cursor-pointer"
+                >
+                  Guardar nota
+                </button>
+              )}
             </div>
           </div>
         </div>

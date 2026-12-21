@@ -50,6 +50,7 @@ interface MonthlyGridProps {
   onOpenMemberStats: (memberId: string) => void;
   onLoadJanuary2027: () => Promise<void> | void;
   onOpenPlanMonth: () => void;
+  readOnly?: boolean;
 }
 
 export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
@@ -77,6 +78,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
   onOpenMemberStats,
   onLoadJanuary2027,
   onOpenPlanMonth,
+  readOnly = false,
 }) => {
   const [qName, setQName] = useState('');
   const [qRole, setQRole] = useState('');
@@ -257,14 +259,16 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
             <h2 className="text-base font-bold text-slate-900">
               {team.name} · {monthLabel}
             </h2>
-            <button
-              type="button"
-              onClick={onOpenRenameTeam}
-              title="Editar nombre del equipo"
-              className="px-2 py-0.5 text-[11px] border border-[#d8e1de] rounded-md text-slate-600 hover:text-[#006356] hover:bg-[#edf3f1] cursor-pointer"
-            >
-              Editar nombre
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={onOpenRenameTeam}
+                title="Editar nombre del equipo"
+                className="px-2 py-0.5 text-[11px] border border-[#d8e1de] rounded-md text-slate-600 hover:text-[#006356] hover:bg-[#edf3f1] cursor-pointer"
+              >
+                Editar nombre
+              </button>
+            )}
             <span className="text-xs text-slate-500">· {activeMembers.length} personas</span>
           </div>
         </div>
@@ -285,28 +289,32 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
               {hasUnassignedRole && <option value="__none__">Sin cargo</option>}
             </select>
           )}
-          <button
-            type="button"
-            onClick={onOpenPlanMonth}
-            className="px-3 py-1 rounded-lg bg-[#006356] text-white hover:bg-[#004d43] font-semibold shadow-xs cursor-pointer"
-          >
-            Planificar / Copiar mes
-          </button>
-          <button
-            type="button"
-            disabled={loadingJan2027}
-            onClick={async () => {
-              setLoadingJan2027(true);
-              try {
-                await onLoadJanuary2027();
-              } finally {
-                setLoadingJan2027(false);
-              }
-            }}
-            className="px-2.5 py-1 border border-[#c59316]/50 bg-[#fef9e7] text-[#7c5800] rounded-lg hover:bg-[#fcf2ce] font-semibold disabled:opacity-50 cursor-pointer"
-          >
-            {loadingJan2027 ? 'Cargando Ene 2027...' : 'Cargar Ene 2027'}
-          </button>
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                onClick={onOpenPlanMonth}
+                className="px-3 py-1 rounded-lg bg-[#006356] text-white hover:bg-[#004d43] font-semibold shadow-xs cursor-pointer"
+              >
+                Planificar / Copiar mes
+              </button>
+              <button
+                type="button"
+                disabled={loadingJan2027}
+                onClick={async () => {
+                  setLoadingJan2027(true);
+                  try {
+                    await onLoadJanuary2027();
+                  } finally {
+                    setLoadingJan2027(false);
+                  }
+                }}
+                className="px-2.5 py-1 border border-[#c59316]/50 bg-[#fef9e7] text-[#7c5800] rounded-lg hover:bg-[#fcf2ce] font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {loadingJan2027 ? 'Cargando Ene 2027...' : 'Cargar Ene 2027'}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setShowSsttSummary(v => !v)}
@@ -325,13 +333,15 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
           >
             Conteo por persona
           </button>
-          <button
-            type="button"
-            onClick={onOpenClearModal}
-            className="px-2.5 py-1 border border-rose-200 bg-rose-50/70 rounded-lg hover:bg-rose-100 font-medium text-rose-700 cursor-pointer"
-          >
-            Vaciar mes
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={onOpenClearModal}
+              className="px-2.5 py-1 border border-rose-200 bg-rose-50/70 rounded-lg hover:bg-rose-100 font-medium text-rose-700 cursor-pointer"
+            >
+              Vaciar mes
+            </button>
+          )}
         </div>
       </div>
 
@@ -349,7 +359,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
         ))}
       </div>
 
-      <div className="bg-white border border-[#d8e1de] rounded-xl p-4 space-y-3">
+      <div className={readOnly ? 'hidden' : 'bg-white border border-[#d8e1de] rounded-xl p-4 space-y-3'}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-slate-900">
             Diminutivos rápidos para asignar en el mes
@@ -466,7 +476,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
               <th className="sticky left-0 z-20 bg-[#006356] w-48 min-w-[180px] text-left px-3 py-2.5 border-r border-[#027868]">
                 <div className="flex items-center justify-between gap-1">
                   <span>Persona</span>
-                  {filteredMembers.length > 1 && (
+                  {!readOnly && filteredMembers.length > 1 && (
                     <button
                       type="button"
                       onClick={onToggleSortMode}
@@ -572,6 +582,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                     <td
                       key={d.iso}
                       onClick={() => {
+                        if (readOnly) return;
                         if (monthShiftSelId) {
                           if (monthShiftSelId === '__ERASER__') {
                             cellEntries.forEach(item => onDeleteEntryFromWeek(d.weekId, item.id));
@@ -592,9 +603,11 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                           });
                         }
                       }}
-                      className={`p-0.5 border-r border-slate-200 text-center align-middle cursor-pointer hover:bg-[#edf3f1]/60 ${
-                        d.isWeekStartBoundary ? 'border-l-2 border-l-[#b9ccc7]' : ''
-                      } ${!d.inMonth ? 'bg-slate-100/60' : d.isWeekend ? 'bg-slate-50/70' : ''}`}
+                      className={`p-0.5 border-r border-slate-200 text-center align-middle ${
+                        readOnly ? '' : 'cursor-pointer hover:bg-[#edf3f1]/60'
+                      } ${d.isWeekStartBoundary ? 'border-l-2 border-l-[#b9ccc7]' : ''} ${
+                        !d.inMonth ? 'bg-slate-100/60' : d.isWeekend ? 'bg-slate-50/70' : ''
+                      }`}
                     >
                       {cellEntries.length === 0 ? (
                         <div

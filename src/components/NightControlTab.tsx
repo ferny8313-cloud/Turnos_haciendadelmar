@@ -25,6 +25,8 @@ interface NightControlTabProps {
   onResetCurrentMonth: () => void;
   onEnableTardeNightHours: () => Promise<void> | void;
   onOpenMonthPicker: (picker: MonthPickerState) => void;
+  readOnly?: boolean;
+  canViewEmployeeNumbers?: boolean;
 }
 
 export const NightControlTab: React.FC<NightControlTabProps> = ({
@@ -37,6 +39,8 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
   onResetCurrentMonth,
   onEnableTardeNightHours,
   onOpenMonthPicker,
+  readOnly = false,
+  canViewEmployeeNumbers = true,
 }) => {
   const [enablingNight, setEnablingNight] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
@@ -175,7 +179,7 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
                 days: calendarDays,
                 rows: matrixRows.map(r => ({
                   name: r.member.name,
-                  employeeNumber: r.member.employeeNumber || '',
+                  employeeNumber: canViewEmployeeNumbers ? r.member.employeeNumber || '' : '',
                   totalMonthHours: r.totalMonthHours,
                   dayHours: r.dayHours,
                 })),
@@ -190,7 +194,7 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
         </div>
       </div>
 
-      {missingTardeNight && (
+      {!readOnly && missingTardeNight && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
           <span>
             Tu turno de Tarde (16:00–00:00) aún no tiene activado el cómputo de 2 h nocturnas diarias (tramo 22:00–00:00).
@@ -243,9 +247,11 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
               <th className="sticky left-0 z-20 bg-[#006356] text-left px-3 py-2.5 border-r border-[#004d43] min-w-[190px]">
                 NOMBRE
               </th>
-              <th className="px-2.5 py-2.5 text-center border-r border-[#004d43] min-w-[92px]">
-                Nº EMPLEADO
-              </th>
+              {canViewEmployeeNumbers && (
+                <th className="px-2.5 py-2.5 text-center border-r border-[#004d43] min-w-[92px]">
+                  Nº EMPLEADO
+                </th>
+              )}
               <th className="px-2.5 py-2.5 text-center border-r border-[#004d43] min-w-[68px]">
                 T.MES
               </th>
@@ -267,7 +273,10 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
           <tbody className="divide-y divide-slate-200 text-xs">
             {matrixRows.length === 0 ? (
               <tr>
-                <td colSpan={calendarDays.length + 3} className="px-4 py-8 text-center text-slate-500">
+                <td
+                  colSpan={calendarDays.length + (canViewEmployeeNumbers ? 3 : 2)}
+                  className="px-4 py-8 text-center text-slate-500"
+                >
                   No hay personas activas en este equipo.
                 </td>
               </tr>
@@ -277,9 +286,11 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
                   <td className="sticky left-0 z-10 bg-slate-100 px-3 py-2 font-semibold text-slate-900 border-r border-slate-200 truncate">
                     {member.name}
                   </td>
-                  <td className="px-2.5 py-2 text-center font-mono-tabular text-slate-700 border-r border-slate-200">
-                    {member.employeeNumber || '—'}
-                  </td>
+                  {canViewEmployeeNumbers && (
+                    <td className="px-2.5 py-2 text-center font-mono-tabular text-slate-700 border-r border-slate-200">
+                      {member.employeeNumber || '—'}
+                    </td>
+                  )}
                   <td
                     className={`px-2.5 py-2 text-center font-mono-tabular font-bold border-r border-slate-200 ${
                       totalMonthHours > 0 ? 'bg-[#edf3f1] text-[#004d43]' : 'bg-slate-50 text-slate-400'
@@ -292,7 +303,8 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
                     return (
                       <td
                         key={`${member.id}-${d.iso}`}
-                        onClick={() =>
+                        onClick={() => {
+                          if (readOnly) return;
                           onOpenMonthPicker({
                             teamId: team.id,
                             memberId: member.id,
@@ -303,12 +315,18 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
                             dayNumber: d.dayNumber,
                             fullDay: d.fullDay,
                             monthShort: d.monthShort,
-                          })
+                          });
+                        }}
+                        title={
+                          readOnly
+                            ? `${member.name} · ${d.fullDay} ${d.dayNumber}: ${hrs} h nocturnas`
+                            : `${member.name} · ${d.fullDay} ${d.dayNumber}: ${hrs} h nocturnas (clic para editar turno)`
                         }
-                        title={`${member.name} · ${d.fullDay} ${d.dayNumber}: ${hrs} h nocturnas (clic para editar turno)`}
-                        className={`px-1 py-2 text-center font-mono-tabular border-r border-slate-200 cursor-pointer hover:bg-[#edf3f1]/80 ${
-                          d.isWeekend ? 'bg-slate-50/60' : ''
-                        } ${hrs > 0 ? 'font-bold text-slate-900 bg-[#edf3f1]/60' : 'text-slate-300'}`}
+                        className={`px-1 py-2 text-center font-mono-tabular border-r border-slate-200 ${
+                          readOnly ? '' : 'cursor-pointer hover:bg-[#edf3f1]/80'
+                        } ${d.isWeekend ? 'bg-slate-50/60' : ''} ${
+                          hrs > 0 ? 'font-bold text-slate-900 bg-[#edf3f1]/60' : 'text-slate-300'
+                        }`}
                       >
                         {hrs > 0 ? hrs : ''}
                       </td>
@@ -324,7 +342,7 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
               <td className="sticky left-0 z-10 bg-[#edf3f1] px-3 py-2 border-r border-slate-200">
                 TOTAL HORAS NOCTURNAS
               </td>
-              <td className="px-2.5 py-2 border-r border-slate-200" />
+              {canViewEmployeeNumbers && <td className="px-2.5 py-2 border-r border-slate-200" />}
               <td className="px-2.5 py-2 text-center font-mono-tabular text-[#004d43] border-r border-slate-200">
                 {grandTotal}
               </td>

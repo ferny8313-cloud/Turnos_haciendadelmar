@@ -34,6 +34,7 @@ interface VacationsTabProps {
     applyToSchedules?: boolean;
   }) => Promise<void>;
   onClearYearPlans: (year: number) => Promise<void>;
+  readOnly?: boolean;
 }
 
 interface RangeGroup {
@@ -119,6 +120,7 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
   onSaveVacationPlans,
   onUpdateMemberPlanDays,
   onClearYearPlans,
+  readOnly = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -370,29 +372,33 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
             ))}
           </select>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".xlsx,.xls,.xlsm,.csv"
-            onChange={handleFileChange}
-            className="hidden"
-          />
+          {!readOnly && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.xlsm,.csv"
+                onChange={handleFileChange}
+                className="hidden"
+              />
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="px-4 py-2 text-xs font-semibold bg-[#006356] text-white rounded-lg hover:bg-[#004d43] shadow-xs cursor-pointer"
-          >
-            Subir Excel de vacaciones (.xlsx)
-          </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="px-4 py-2 text-xs font-semibold bg-[#006356] text-white rounded-lg hover:bg-[#004d43] shadow-xs cursor-pointer"
+              >
+                Subir Excel de vacaciones (.xlsx)
+              </button>
 
-          <button
-            type="button"
-            onClick={() => downloadVacationExcelTemplate(year, ws.teamMembers)}
-            className="px-3 py-2 text-xs font-medium border border-[#d8e1de] bg-[#f6f8f7] text-slate-700 rounded-lg hover:bg-[#edf3f1] cursor-pointer"
-          >
-            Descargar plantilla Excel
-          </button>
+              <button
+                type="button"
+                onClick={() => downloadVacationExcelTemplate(year, ws.teamMembers)}
+                className="px-3 py-2 text-xs font-medium border border-[#d8e1de] bg-[#f6f8f7] text-slate-700 rounded-lg hover:bg-[#edf3f1] cursor-pointer"
+              >
+                Descargar plantilla Excel
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -403,19 +409,21 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
             Exportar Excel combinado (.xlsx)
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowFormatGuide(prev => !prev)}
-            className={`px-3 py-2 text-xs font-medium border rounded-lg cursor-pointer ${
-              showFormatGuide
-                ? 'border-[#006356] bg-[#edf3f1] text-[#004d43]'
-                : 'border-[#d8e1de] bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            {showFormatGuide ? 'Ocultar guía Excel' : '¿Cómo preparar el Excel?'}
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => setShowFormatGuide(prev => !prev)}
+              className={`px-3 py-2 text-xs font-medium border rounded-lg cursor-pointer ${
+                showFormatGuide
+                  ? 'border-[#006356] bg-[#edf3f1] text-[#004d43]'
+                  : 'border-[#d8e1de] bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {showFormatGuide ? 'Ocultar guía Excel' : '¿Cómo preparar el Excel?'}
+            </button>
+          )}
 
-          {totalSavedDaysInYear > 0 && !confirmClear && (
+          {!readOnly && totalSavedDaysInYear > 0 && !confirmClear && (
             <button
               type="button"
               onClick={() => setConfirmClear(true)}
@@ -424,7 +432,7 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
               Vaciar año {year}
             </button>
           )}
-          {confirmClear && (
+          {!readOnly && confirmClear && (
             <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1 text-xs">
               <span className="text-rose-800 font-medium">¿Borrar plan {year}?</span>
               <button
@@ -693,7 +701,7 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
         </div>
       )}
 
-      {activeMembers.length > 0 && (
+      {!readOnly && activeMembers.length > 0 && (
         <form
           onSubmit={handleAddManualRange}
           className="bg-white border border-[#d8e1de] rounded-xl px-5 py-3.5 flex flex-wrap items-end gap-2.5 text-xs"
@@ -882,14 +890,16 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
                                       {formatShortIsoRange(rg.startIso, rg.endIso)}
                                     </span>
                                     <span className="text-slate-400">({rg.daysCount}d)</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRemoveMemberRange(member, rg.dates)}
-                                      className="ml-1 text-slate-400 hover:text-rose-600 font-bold cursor-pointer"
-                                      title="Quitar este tramo del plan anual"
-                                    >
-                                      ×
-                                    </button>
+                                    {!readOnly && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveMemberRange(member, rg.dates)}
+                                        className="ml-1 text-slate-400 hover:text-rose-600 font-bold cursor-pointer"
+                                        title="Quitar este tramo del plan anual"
+                                      >
+                                        ×
+                                      </button>
+                                    )}
                                   </span>
                                 );
                               })}

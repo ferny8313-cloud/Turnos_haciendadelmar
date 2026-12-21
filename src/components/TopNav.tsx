@@ -1,9 +1,16 @@
 import React from 'react';
-import { AppTab, AppUser } from '../types';
+import { AppTab, AppUser, ViewerInvite } from '../types';
 
 interface TopNavProps {
   user: AppUser;
   tab: AppTab;
+  isReadOnly?: boolean;
+  isTechnicianOnly?: boolean;
+  sharedWorkspaces?: ViewerInvite[];
+  selectedWorkspaceOwnerId?: string;
+  onSelectWorkspaceOwner?: (ownerId: string | null) => void;
+  onOpenViewerAccess?: () => void;
+  onOpenBackup?: () => void;
   onSelectTab: (tab: AppTab) => void;
   onSwitchAccount: () => void;
   onLogout: () => void;
@@ -22,19 +29,36 @@ const TABS: Array<{ id: AppTab; label: string }> = [
 export const TopNav: React.FC<TopNavProps> = ({
   user,
   tab,
+  isReadOnly = false,
+  isTechnicianOnly = false,
+  sharedWorkspaces = [],
+  selectedWorkspaceOwnerId,
+  onSelectWorkspaceOwner,
+  onOpenViewerAccess,
+  onOpenBackup,
   onSelectTab,
   onSwitchAccount,
   onLogout,
 }) => {
+  const showSwitcher = !user.isLocalDemo && sharedWorkspaces.length > 0 && Boolean(onSelectWorkspaceOwner);
+  const visibleTabs = isTechnicianOnly ? TABS.filter(t => t.id === 'cuadrante') : TABS;
+
   return (
     <>
-      <header className="bg-[#006356] border-b-2 border-[#c59316] px-4 sm:px-6 py-3 flex items-center justify-between gap-8 text-white">
-        <span className="text-lg font-bold font-display tracking-tight text-white whitespace-nowrap shrink-0">
-          TurnosPro · Hacienda del Mar
-        </span>
+      <header className="bg-[#006356] border-b-2 border-[#c59316] px-4 sm:px-6 py-3 flex items-center justify-between gap-4 sm:gap-8 text-white">
+        <div className="flex items-center gap-3 shrink-0">
+          <span className="text-lg font-bold font-display tracking-tight text-white whitespace-nowrap shrink-0">
+            TurnosPro · Hacienda del Mar
+          </span>
+          {isReadOnly && (
+            <span className="px-2 py-0.5 rounded bg-[#c59316]/25 border border-[#f4d26a]/50 text-[#f4d26a] text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap">
+              {isTechnicianOnly ? 'Solo cuadrante' : 'Solo lectura'}
+            </span>
+          )}
+        </div>
 
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-          {TABS.map(t => (
+          {visibleTabs.map(t => (
             <button
               key={t.id}
               type="button"
@@ -50,10 +74,43 @@ export const TopNav: React.FC<TopNavProps> = ({
           ))}
         </nav>
 
-        <div className="flex items-center gap-2.5 shrink-0 text-xs">
-          <span className="hidden lg:inline text-emerald-100/80 truncate max-w-[180px]">
+        <div className="flex items-center gap-2 shrink-0 text-xs">
+          {showSwitcher && (
+            <select
+              value={selectedWorkspaceOwnerId || '__own__'}
+              onChange={e => onSelectWorkspaceOwner?.(e.target.value === '__own__' ? null : e.target.value)}
+              title="Cambiar entre tu espacio y espacios compartidos"
+              className="px-2.5 py-1.5 rounded-lg border border-white/25 bg-[#004d43] text-white text-xs focus:outline-none cursor-pointer max-w-[190px]"
+            >
+              <option value="__own__">Mi espacio (Editor)</option>
+              {sharedWorkspaces.map(sw => (
+                <option key={sw.id} value={sw.ownerId}>
+                  Ver: {sw.ownerDisplayName || sw.ownerEmail}
+                </option>
+              ))}
+            </select>
+          )}
+          <span className="hidden xl:inline text-emerald-100/80 truncate max-w-[170px]">
             {user.isLocalDemo ? 'Modo local' : user.email || ''}
           </span>
+          {!isReadOnly && onOpenBackup && (
+            <button
+              type="button"
+              onClick={onOpenBackup}
+              className="px-3 py-1.5 font-medium border border-white/25 rounded-lg text-white hover:bg-white/10 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              Respaldo
+            </button>
+          )}
+          {!user.isLocalDemo && !isReadOnly && onOpenViewerAccess && (
+            <button
+              type="button"
+              onClick={onOpenViewerAccess}
+              className="px-3 py-1.5 font-medium border border-[#f4d26a]/60 rounded-lg text-[#f4d26a] hover:bg-white/10 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              Acceso
+            </button>
+          )}
           {!user.isLocalDemo && (
             <button
               type="button"
@@ -74,7 +131,7 @@ export const TopNav: React.FC<TopNavProps> = ({
       </header>
 
       <nav className="md:hidden bg-white border-b border-[#d8e1de] px-4 py-2 flex items-center gap-2 overflow-x-auto text-xs font-medium">
-        {TABS.map(t => (
+        {visibleTabs.map(t => (
           <button
             key={t.id}
             type="button"
