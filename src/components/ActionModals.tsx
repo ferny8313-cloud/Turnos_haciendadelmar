@@ -32,16 +32,148 @@ import {
   resolveGroupRules,
 } from '../utils/dateAndShift';
 
+function parseExtraHoursInput(raw: string): number {
+  const num = Number(String(raw || '').trim().replace(',', '.'));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(Math.min(24, num) * 100) / 100;
+}
+
+const ShiftExtrasBox: React.FC<{
+  extraHoursText: string;
+  onChangeExtraHoursText: (v: string) => void;
+  noteText: string;
+  onChangeNoteText: (v: string) => void;
+  currentShift?: ShiftType;
+  hasExistingEntry: boolean;
+  onSaveExisting: () => void;
+  onClearExtras: () => void;
+}> = ({
+  extraHoursText,
+  onChangeExtraHoursText,
+  noteText,
+  onChangeNoteText,
+  currentShift,
+  hasExistingEntry,
+  onSaveExisting,
+  onClearExtras,
+}) => {
+  const parsed = parseExtraHoursInput(extraHoursText);
+  const compHours = Math.round(parsed * 1.75 * 100) / 100;
+  const presets = [0.5, 1, 1.5, 2, 3, 4];
+
+  return (
+    <div className="rounded-xl border border-[#c59316]/45 bg-[#fef9e7]/70 p-3.5 space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="text-xs font-bold text-[#7c5800]">
+            Horas extra y comentario en este turno
+          </div>
+          <div className="text-[10px] text-slate-600">
+            Se suma automáticamente a Contabilidad (1 h = 1,75 h compensadas)
+          </div>
+        </div>
+        {parsed > 0 && (
+          <span className="px-2 py-0.5 rounded-md bg-[#c59316] text-white font-mono-tabular text-[11px] font-bold shrink-0">
+            +{String(parsed).replace('.', ',')}h → {String(compHours).replace('.', ',')}h
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {presets.map(val => {
+          const active = parsed === val;
+          return (
+            <button
+              key={val}
+              type="button"
+              onClick={() => onChangeExtraHoursText(active ? '' : String(val))}
+              className={`px-2 py-1 rounded-md border text-[11px] font-mono-tabular font-semibold cursor-pointer ${
+                active
+                  ? 'bg-[#c59316] text-white border-[#c59316]'
+                  : 'bg-white text-[#7c5800] border-[#c59316]/35 hover:bg-[#fcf2ce]'
+              }`}
+            >
+              +{String(val).replace('.', ',')}h
+            </button>
+          );
+        })}
+        <div className="flex items-center gap-1 ml-auto">
+          <input
+            type="text"
+            inputMode="decimal"
+            value={extraHoursText}
+            onChange={e => onChangeExtraHoursText(e.target.value)}
+            placeholder="0"
+            aria-label="Horas extra en este día"
+            className="w-16 rounded-md border border-[#c59316]/50 bg-white px-2 py-1 text-xs text-center font-mono-tabular font-bold text-slate-900"
+          />
+          <span className="text-[11px] font-semibold text-slate-600">h extra</span>
+        </div>
+      </div>
+
+      <div>
+        <input
+          type="text"
+          maxLength={300}
+          value={noteText}
+          onChange={e => onChangeNoteText(e.target.value)}
+          placeholder="Comentario opcional (ej.: +2h avería caldera, cobertura...)"
+          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+        />
+      </div>
+
+      {hasExistingEntry ? (
+        <div className="flex items-center gap-2 pt-0.5">
+          <button
+            type="button"
+            onClick={onSaveExisting}
+            className="flex-1 py-2 px-3 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white text-xs font-semibold cursor-pointer"
+          >
+            Guardar {currentShift ? `(${currentShift.code}) ` : ''}horas extra / nota
+          </button>
+          {(parsed > 0 || noteText.trim().length > 0) && (
+            <button
+              type="button"
+              onClick={onClearExtras}
+              className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-[11px] font-medium cursor-pointer"
+            >
+              Quitar H.E.
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="text-[11px] text-[#7c5800]">
+          Pulsa abajo el turno del día (ej. M o T) para guardarlo con estas horas extra.
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const CellPickerModal: React.FC<{
   picker: CellPickerState;
   ws: TeamWorkspace;
   weekStart: string;
   weekId: string;
-  onAssign: (shiftTypeId: string, member: TeamMember) => void;
+  onAssign: (
+    shiftTypeId: string,
+    member: TeamMember,
+    details?: { extraHours?: number; note?: string }
+  ) => void;
   onDeleteEntry: (entryId: string) => void;
   onClose: () => void;
 }> = ({ picker, ws, weekStart, weekId, onAssign, onDeleteEntry, onClose }) => {
   const member = ws.teamMembers.find(m => m.id === picker.memberId);
+  const cellEntries = ws.entries.filter(
+    e => e.memberId === picker.memberId && e.dayIndex === picker.dayIndex
+  );
+  const firstEntry = cellEntries[0];
+
+  const [extraHoursText, setExtraHoursText] = useState<string>(() =>
+    firstEntry?.extraHours && firstEntry.extraHours > 0 ? String(firstEntry.extraHours) : ''
+  );
+  const [noteText, setNoteText] = useState<string>(() => firstEntry?.note || '');
+
   if (!member) return null;
 
   const sched = ws.schedules.find(s => s.id === weekId);
@@ -54,12 +186,18 @@ export const CellPickerModal: React.FC<{
   const preferredIdSet = new Set(preferredGroupShifts.map(s => s.id));
   const secondaryWorkShifts = workShifts.filter(s => !preferredIdSet.has(s.id));
   const absShifts = effShifts.filter(s => isAbsenceShift(s));
-  const cellEntries = ws.entries.filter(
-    e => e.memberId === picker.memberId && e.dayIndex === picker.dayIndex
-  );
+  const currentShift = firstEntry ? effShifts.find(s => s.id === firstEntry.shiftTypeId) : undefined;
   const dayMeta = DAYS[picker.dayIndex];
   const dayDate = addDays(weekStart, picker.dayIndex);
   const isPiscinero = isPiscineroMember(member);
+
+  const assignWithExtras = (shiftTypeId: string) => {
+    onAssign(shiftTypeId, member, {
+      extraHours: parseExtraHoursInput(extraHoursText),
+      note: noteText.trim(),
+    });
+    onClose();
+  };
 
   return (
     <div
@@ -76,7 +214,7 @@ export const CellPickerModal: React.FC<{
               {member.name} · {dayMeta?.full} {dayDate.slice(8)}
             </h3>
             <p className="text-xs text-slate-500">
-              {isPiscinero ? 'Rotación Piscina · ' : ''}Elige un turno o código para asignar
+              {isPiscinero ? 'Rotación Piscina · ' : ''}Elige un turno o anota horas extra
             </p>
           </div>
           <button
@@ -89,6 +227,24 @@ export const CellPickerModal: React.FC<{
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto">
+          <ShiftExtrasBox
+            extraHoursText={extraHoursText}
+            onChangeExtraHoursText={setExtraHoursText}
+            noteText={noteText}
+            onChangeNoteText={setNoteText}
+            currentShift={currentShift}
+            hasExistingEntry={Boolean(firstEntry)}
+            onSaveExisting={() => {
+              if (!firstEntry) return;
+              assignWithExtras(firstEntry.shiftTypeId);
+            }}
+            onClearExtras={() => {
+              if (!firstEntry) return;
+              onAssign(firstEntry.shiftTypeId, member, { extraHours: 0, note: '' });
+              onClose();
+            }}
+          />
+
           <div className="space-y-1.5">
             <div className="text-xs font-semibold text-slate-600">
               {secondaryWorkShifts.length > 0
@@ -100,15 +256,15 @@ export const CellPickerModal: React.FC<{
             <div className="grid grid-cols-2 gap-2">
               {preferredGroupShifts.map(sh => {
                 const vis = getShiftVisualStyle(sh);
+                const isCur = firstEntry?.shiftTypeId === sh.id;
                 return (
                   <button
                     key={sh.id}
                     type="button"
-                    onClick={() => {
-                      onAssign(sh.id, member);
-                      onClose();
-                    }}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-xs font-semibold cursor-pointer"
+                    onClick={() => assignWithExtras(sh.id)}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-xs font-semibold cursor-pointer ${
+                      isCur ? 'ring-2 ring-[#006356]' : ''
+                    }`}
                     style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
                   >
                     <span className="flex items-center gap-1.5 truncate">
@@ -130,15 +286,15 @@ export const CellPickerModal: React.FC<{
               <div className="grid grid-cols-2 gap-1.5">
                 {secondaryWorkShifts.map(sh => {
                   const vis = getShiftVisualStyle(sh);
+                  const isCur = firstEntry?.shiftTypeId === sh.id;
                   return (
                     <button
                       key={sh.id}
                       type="button"
-                      onClick={() => {
-                        onAssign(sh.id, member);
-                        onClose();
-                      }}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-[11px] font-semibold cursor-pointer"
+                      onClick={() => assignWithExtras(sh.id)}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-[11px] font-semibold cursor-pointer ${
+                        isCur ? 'ring-2 ring-[#006356]' : ''
+                      }`}
                       style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
                     >
                       <span className="flex items-center gap-1.5 truncate">
@@ -160,15 +316,15 @@ export const CellPickerModal: React.FC<{
             <div className="flex flex-wrap gap-2">
               {absShifts.map(sh => {
                 const vis = getShiftVisualStyle(sh);
+                const isCur = firstEntry?.shiftTypeId === sh.id;
                 return (
                   <button
                     key={sh.id}
                     type="button"
-                    onClick={() => {
-                      onAssign(sh.id, member);
-                      onClose();
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-xs font-semibold cursor-pointer"
+                    onClick={() => assignWithExtras(sh.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-xs font-semibold cursor-pointer ${
+                      isCur ? 'ring-2 ring-[#006356]' : ''
+                    }`}
                     style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
                   >
                     <span className="font-mono-tabular font-bold">{sh.code}</span>
@@ -203,11 +359,26 @@ export const MonthPickerModal: React.FC<{
   picker: MonthPickerState;
   ws: TeamWorkspace;
   monthEntries: Record<string, ScheduleEntry[]>;
-  onAssign: (shiftTypeId: string, member: TeamMember) => void;
+  onAssign: (
+    shiftTypeId: string,
+    member: TeamMember,
+    details?: { extraHours?: number; note?: string }
+  ) => void;
   onDeleteEntry: (entryId: string) => void;
   onClose: () => void;
 }> = ({ picker, ws, monthEntries, onAssign, onDeleteEntry, onClose }) => {
   const member = ws.teamMembers.find(m => m.id === picker.memberId);
+  const wEntries = monthEntries[picker.weekId] || [];
+  const cellEntries = wEntries.filter(
+    e => e.memberId === picker.memberId && e.dayIndex === picker.dayIndex
+  );
+  const firstEntry = cellEntries[0];
+
+  const [extraHoursText, setExtraHoursText] = useState<string>(() =>
+    firstEntry?.extraHours && firstEntry.extraHours > 0 ? String(firstEntry.extraHours) : ''
+  );
+  const [noteText, setNoteText] = useState<string>(() => firstEntry?.note || '');
+
   if (!member) return null;
 
   const sched = ws.schedules.find(s => s.id === picker.weekId);
@@ -220,11 +391,16 @@ export const MonthPickerModal: React.FC<{
   const preferredIdSet = new Set(preferredGroupShifts.map(s => s.id));
   const secondaryWorkShifts = workShifts.filter(s => !preferredIdSet.has(s.id));
   const absShifts = effShifts.filter(s => isAbsenceShift(s));
-  const wEntries = monthEntries[picker.weekId] || [];
-  const cellEntries = wEntries.filter(
-    e => e.memberId === picker.memberId && e.dayIndex === picker.dayIndex
-  );
+  const currentShift = firstEntry ? effShifts.find(s => s.id === firstEntry.shiftTypeId) : undefined;
   const isPiscinero = isPiscineroMember(member);
+
+  const assignWithExtras = (shiftTypeId: string) => {
+    onAssign(shiftTypeId, member, {
+      extraHours: parseExtraHoursInput(extraHoursText),
+      note: noteText.trim(),
+    });
+    onClose();
+  };
 
   return (
     <div
@@ -254,6 +430,24 @@ export const MonthPickerModal: React.FC<{
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto">
+          <ShiftExtrasBox
+            extraHoursText={extraHoursText}
+            onChangeExtraHoursText={setExtraHoursText}
+            noteText={noteText}
+            onChangeNoteText={setNoteText}
+            currentShift={currentShift}
+            hasExistingEntry={Boolean(firstEntry)}
+            onSaveExisting={() => {
+              if (!firstEntry) return;
+              assignWithExtras(firstEntry.shiftTypeId);
+            }}
+            onClearExtras={() => {
+              if (!firstEntry) return;
+              onAssign(firstEntry.shiftTypeId, member, { extraHours: 0, note: '' });
+              onClose();
+            }}
+          />
+
           <div className="space-y-1.5">
             {secondaryWorkShifts.length > 0 && (
               <div className="text-xs font-semibold text-slate-600">
@@ -263,15 +457,15 @@ export const MonthPickerModal: React.FC<{
             <div className="grid grid-cols-2 gap-2">
               {preferredGroupShifts.map(sh => {
                 const vis = getShiftVisualStyle(sh);
+                const isCur = firstEntry?.shiftTypeId === sh.id;
                 return (
                   <button
                     key={sh.id}
                     type="button"
-                    onClick={() => {
-                      onAssign(sh.id, member);
-                      onClose();
-                    }}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-xs font-semibold cursor-pointer"
+                    onClick={() => assignWithExtras(sh.id)}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-xs font-semibold cursor-pointer ${
+                      isCur ? 'ring-2 ring-[#006356]' : ''
+                    }`}
                     style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
                   >
                     <span className="flex items-center gap-1.5 truncate">
@@ -293,15 +487,15 @@ export const MonthPickerModal: React.FC<{
               <div className="grid grid-cols-2 gap-1.5">
                 {secondaryWorkShifts.map(sh => {
                   const vis = getShiftVisualStyle(sh);
+                  const isCur = firstEntry?.shiftTypeId === sh.id;
                   return (
                     <button
                       key={sh.id}
                       type="button"
-                      onClick={() => {
-                        onAssign(sh.id, member);
-                        onClose();
-                      }}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-[11px] font-semibold cursor-pointer"
+                      onClick={() => assignWithExtras(sh.id)}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-[11px] font-semibold cursor-pointer ${
+                        isCur ? 'ring-2 ring-[#006356]' : ''
+                      }`}
                       style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
                     >
                       <span className="flex items-center gap-1.5 truncate">
@@ -321,15 +515,15 @@ export const MonthPickerModal: React.FC<{
           <div className="flex flex-wrap gap-2">
             {absShifts.map(sh => {
               const vis = getShiftVisualStyle(sh);
+              const isCur = firstEntry?.shiftTypeId === sh.id;
               return (
                 <button
                   key={sh.id}
                   type="button"
-                  onClick={() => {
-                    onAssign(sh.id, member);
-                    onClose();
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-xs font-semibold cursor-pointer"
+                  onClick={() => assignWithExtras(sh.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border hover:ring-2 hover:ring-[#006356]/40 text-xs font-semibold cursor-pointer ${
+                    isCur ? 'ring-2 ring-[#006356]' : ''
+                  }`}
                   style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
                 >
                   <span className="font-mono-tabular font-bold">{sh.code}</span>

@@ -113,7 +113,8 @@
         "shiftTypeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "memberName": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "note": { "type": "string", "maxLength": 300 }
+        "note": { "type": "string", "maxLength": 300 },
+        "extraHours": { "type": "number", "description": "Optional overtime hours recorded for this shift (0-24)." }
       },
       "required": ["id", "ownerId", "weekId", "dayIndex", "shiftTypeId", "memberId", "memberName", "note"]
     },

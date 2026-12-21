@@ -68,6 +68,7 @@ export interface ScheduleEntry {
   memberId: string;
   memberName: string;
   note?: string;
+  extraHours?: number;
 }
 
 export interface ShiftOverride {

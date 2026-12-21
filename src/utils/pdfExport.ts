@@ -112,12 +112,14 @@ export function exportSchedulePdf({
           return list
             .map(e => {
               const sh = d.shiftMap.get(e.shiftTypeId);
+              const ex = Math.max(0, Number(e.extraHours || 0));
+              const exTxt = ex > 0 ? `+${String(Math.round(ex * 100) / 100).replace('.', ',')}h` : '';
               if (sh) {
                 if (!isAbsenceShift(sh)) workC += 1;
                 nightH += computeShiftNightHours(sh);
-                return sh.code;
+                return exTxt ? `${sh.code}\n${exTxt}` : sh.code;
               }
-              return '?';
+              return exTxt ? `?\n${exTxt}` : '?';
             })
             .join('/');
         });
@@ -239,7 +241,9 @@ export function exportSchedulePdf({
           .map(e => {
             const s = shiftById.get(e.shiftTypeId);
             if (s && !isAbsenceShift(s)) workCount += 1;
-            return s ? s.code : '?';
+            const ex = Math.max(0, Number(e.extraHours || 0));
+            const exTxt = ex > 0 ? ` (+${String(Math.round(ex * 100) / 100).replace('.', ',')}h)` : '';
+            return `${s ? s.code : '?'}${exTxt}`;
           })
           .join('/');
       });

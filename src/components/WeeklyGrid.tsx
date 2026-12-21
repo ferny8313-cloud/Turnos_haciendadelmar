@@ -643,6 +643,10 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                     (acc, e) => acc + computeShiftNightHours(shiftMap.get(e.shiftTypeId)),
                     0
                   );
+                  const extraTotal = mEntries.reduce(
+                    (acc, e) => acc + Math.max(0, Number(e.extraHours || 0)),
+                    0
+                  );
                   const maxW = member.maxWeeklyShifts || 5;
                   const isPiscinero = isPiscineroMember(member);
                   const roleNorm = String(member.role || '').toLowerCase();
@@ -769,58 +773,94 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                   const code = sh ? sh.code : '?';
                                   const vis = getShiftVisualStyle(sh);
                                   const isSelE = selectedEntry?.entryId === e.id;
+                                  const extraH = Math.max(0, Number(e.extraHours || 0));
+                                  const hasNote = Boolean((e.note || '').trim());
+                                  const entryTooltip = [
+                                    sh ? sh.name : '',
+                                    extraH > 0 ? `+${formatHoursLabel(extraH)} extra` : '',
+                                    hasNote ? `Nota: ${e.note}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ');
                                   return (
-                                    <div
-                                      key={e.id}
-                                      title={sh ? sh.name : ''}
-                                      onPointerDown={pe =>
-                                        startPointerDrag(
-                                          pe,
-                                          'move',
-                                          { entry: e, label: `${code} · ${e.memberName}` },
-                                          () => {
-                                            onSelectShiftPalette(null);
-                                            onSelectEntry(isSelE ? null : e.id);
-                                          }
-                                        )
-                                      }
-                                      onClick={ce => {
-                                        if ((ce.target as HTMLElement).closest('[data-del-entry]')) return;
-                                        ce.stopPropagation();
-                                        if (isTeamShiftSelected && activeShiftId) {
-                                          if (activeShiftId === '__ERASER__') {
-                                            onDeleteEntry(e.id);
+                                    <div key={e.id} className="flex flex-col items-center gap-0.5 w-full max-w-[96px]">
+                                      <div
+                                        title={entryTooltip}
+                                        onPointerDown={pe =>
+                                          startPointerDrag(
+                                            pe,
+                                            'move',
+                                            { entry: e, label: `${code} · ${e.memberName}` },
+                                            () => {
+                                              onSelectShiftPalette(null);
+                                              onSelectEntry(isSelE ? null : e.id);
+                                            }
+                                          )
+                                        }
+                                        onClick={ce => {
+                                          if ((ce.target as HTMLElement).closest('[data-del-entry]')) return;
+                                          ce.stopPropagation();
+                                          if (isTeamShiftSelected && activeShiftId) {
+                                            if (activeShiftId === '__ERASER__') {
+                                              onDeleteEntry(e.id);
+                                              return;
+                                            }
+                                            onSetMemberDayShift(e.dayIndex, activeShiftId, member);
                                             return;
                                           }
-                                          onSetMemberDayShift(e.dayIndex, activeShiftId, member);
-                                          return;
-                                        }
-                                        onSelectShiftPalette(null);
-                                        onSelectEntry(isSelE ? null : e.id);
-                                      }}
-                                      className={`inline-flex items-center justify-between gap-1 px-2 py-1 rounded-md border text-xs font-bold cursor-pointer lg:cursor-grab select-none w-full max-w-[92px] ${
-                                        isSelE ? 'ring-2 ring-[#006356]' : ''
-                                      }`}
-                                      style={{
-                                        backgroundColor: vis.bg,
-                                        borderColor: vis.border,
-                                        color: vis.text,
-                                      }}
-                                    >
-                                      <span data-drag-grip="true" className="touch-draggable text-[10px] opacity-60 px-0.5 select-none">
-                                        ⋮
-                                      </span>
-                                      <span className="font-mono-tabular truncate">{code}</span>
+                                          onSelectShiftPalette(null);
+                                          onSelectEntry(isSelE ? null : e.id);
+                                        }}
+                                        className={`inline-flex items-center justify-between gap-1 px-2 py-1 rounded-md border text-xs font-bold cursor-pointer lg:cursor-grab select-none w-full ${
+                                          isSelE ? 'ring-2 ring-[#006356]' : ''
+                                        }`}
+                                        style={{
+                                          backgroundColor: vis.bg,
+                                          borderColor: vis.border,
+                                          color: vis.text,
+                                        }}
+                                      >
+                                        <span data-drag-grip="true" className="touch-draggable text-[10px] opacity-60 px-0.5 select-none">
+                                          ⋮
+                                        </span>
+                                        <span className="font-mono-tabular truncate">{code}</span>
+                                        <button
+                                          type="button"
+                                          data-del-entry={e.id}
+                                          onClick={de => {
+                                            de.stopPropagation();
+                                            onDeleteEntry(e.id);
+                                          }}
+                                          className="opacity-65 hover:opacity-100 text-[11px] leading-none px-0.5 cursor-pointer"
+                                        >
+                                          ×
+                                        </button>
+                                      </div>
+
                                       <button
                                         type="button"
-                                        data-del-entry={e.id}
-                                        onClick={de => {
-                                          de.stopPropagation();
-                                          onDeleteEntry(e.id);
+                                        onClick={ce => {
+                                          ce.stopPropagation();
+                                          onOpenCellPicker(member.id, idx);
                                         }}
-                                        className="opacity-65 hover:opacity-100 text-[11px] leading-none px-0.5 cursor-pointer"
+                                        title={
+                                          extraH > 0 || hasNote
+                                            ? `Editar horas extra / comentario${hasNote ? `: ${e.note}` : ''}`
+                                            : 'Añadir horas extra o comentario a este turno'
+                                        }
+                                        className={`w-full px-1 py-0.5 rounded text-[10px] leading-tight font-mono-tabular truncate cursor-pointer transition-colors ${
+                                          extraH > 0
+                                            ? 'bg-[#fef9e7] border border-[#c59316]/60 text-[#7c5800] font-bold hover:bg-[#fcf2ce]'
+                                            : hasNote
+                                            ? 'bg-slate-100 border border-slate-300 text-slate-700 font-medium hover:bg-slate-200'
+                                            : 'text-slate-400 hover:text-[#7c5800] hover:bg-[#fef9e7]'
+                                        }`}
                                       >
-                                        ×
+                                        {extraH > 0
+                                          ? `+${formatHoursLabel(extraH).replace(' h', 'h')} ext.${hasNote ? ' ✎' : ''}`
+                                          : hasNote
+                                          ? `✎ ${String(e.note).slice(0, 12)}`
+                                          : '+ H.E.'}
                                       </button>
                                     </div>
                                   );
@@ -842,6 +882,11 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                         {nightTotal > 0 && (
                           <div className="text-[10px] font-medium text-[#006356]">
                             {formatHoursLabel(nightTotal)} noct.
+                          </div>
+                        )}
+                        {extraTotal > 0 && (
+                          <div className="text-[10px] font-semibold text-[#946800]">
+                            +{formatHoursLabel(extraTotal)} extra
                           </div>
                         )}
                       </td>

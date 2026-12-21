@@ -34,9 +34,10 @@ const CONCEPT_ROWS: Array<{
   label: string;
   isNightRow?: boolean;
   isVacRow?: boolean;
+  isExtraRow?: boolean;
   hasAllowance?: 'fuerzasMayorAllowance' | 'vacacionesAllowance';
 }> = [
-  { key: 'hExtras', label: 'H.Extras (×1,75)' },
+  { key: 'hExtras', label: 'H.Extras (×1,75)', isExtraRow: true },
   { key: 'disfrutados', label: 'Disfrutados' },
   { key: 'fuerzasMayor', label: 'H.Fuerzas Mayor', hasAllowance: 'fuerzasMayorAllowance' },
   { key: 'vacaciones', label: 'Vacaciones (turnos)', isVacRow: true, hasAllowance: 'vacacionesAllowance' },
@@ -100,9 +101,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     [ws.schedules]
   );
 
-  // Sync monthly night hours, vacation days, and sick-leave hours from schedule entries for the selected year
+  // Sync monthly night hours, vacation days, extra hours, and sick-leave hours from schedule entries for the selected year
   const syncedStatsByMemberMonth = useMemo(() => {
-    const map = new Map<string, { nightHours: number; vacDays: number; sickHours: number }>();
+    const map = new Map<string, { nightHours: number; vacDays: number; sickHours: number; extraHours: number }>();
     const seenMemberDate = new Set<string>();
     const baseShifts = ws.shiftTypes;
 
@@ -126,17 +127,19 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       const mKey = MONTH_KEYS[dayDt.getMonth()];
       const effShifts = applyOverrides(baseShifts, sched?.shiftOverrides);
       const sh = effShifts.find(s => s.id === e.shiftTypeId) || baseShifts.find(s => s.id === e.shiftTypeId);
-      if (!sh) return;
 
       const k = `${e.memberId}__${mKey}`;
-      const cur = map.get(k) || { nightHours: 0, vacDays: 0, sickHours: 0 };
-      const code = normalizeCodeKey(sh.code);
+      const cur = map.get(k) || { nightHours: 0, vacDays: 0, sickHours: 0, extraHours: 0 };
+      cur.extraHours += Math.max(0, Number(e.extraHours || 0));
 
-      cur.nightHours += computeShiftNightHours(sh);
-      if (isAbsenceShift(sh)) {
-        if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') cur.vacDays += 1;
-        if (code === 'IT' || code === 'BE' || code === 'ENF' || sh.id === 'estado_enfermo') {
-          cur.sickHours += 8;
+      if (sh) {
+        const code = normalizeCodeKey(sh.code);
+        cur.nightHours += computeShiftNightHours(sh);
+        if (isAbsenceShift(sh)) {
+          if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') cur.vacDays += 1;
+          if (code === 'IT' || code === 'BE' || code === 'ENF' || sh.id === 'estado_enfermo') {
+            cur.sickHours += 8;
+          }
         }
       }
       map.set(k, cur);
@@ -163,6 +166,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       return { value: explicit, isSynced: false };
     }
     const synced = syncedStatsByMemberMonth.get(`${memberId}__${mKey}`);
+    if (concept === 'hExtras' && synced && synced.extraHours > 0) {
+      return { value: round2(synced.extraHours), isSynced: true };
+    }
     if (concept === 'nocturnidadManual' && synced && synced.nightHours > 0) {
       return { value: round2(synced.nightHours), isSynced: true };
     }
@@ -342,7 +348,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             {team.name} · Registro anual de horas {year}
           </h2>
           <p className="text-xs text-slate-500">
-            Vacaciones (V) y Nocturnidad se sincronizan desde los turnos del cuadrante. Cada hora extra equivale a 1,75 h compensadas y los disfrutados se descuentan automáticamente.
+            Las horas extra anotadas en los turnos (×1,75), Vacaciones (V) y Nocturnidad se sincronizan desde el cuadrante. Los disfrutados se descuentan automáticamente.
           </p>
         </div>
 
@@ -575,14 +581,18 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                   }
                                 }}
                                 title={
-                                  concept.isNightRow && isSynced
+                                  concept.isExtraRow && isSynced
+                                    ? 'Horas extra anotadas en los turnos del cuadrante (se multiplican ×1,75; clic para ajustar o borrar para volver a automático)'
+                                    : concept.isNightRow && isSynced
                                     ? 'Calculado desde el cuadrante (clic para ajustar manualmente)'
                                     : concept.isVacRow && isSynced
                                     ? 'Días de vacaciones (V) tomados según los turnos del cuadrante (clic para ajustar o borrar para volver a automático)'
                                     : 'Clic para editar'
                                 }
                                 className={`px-1 py-1 text-center font-mono-tabular border-r border-slate-200 cursor-pointer hover:bg-[#edf3f1] ${
-                                  (concept.isNightRow || concept.isVacRow) && isSynced
+                                  concept.isExtraRow && isSynced
+                                    ? 'bg-[#fef9e7] text-[#7c5800]'
+                                    : (concept.isNightRow || concept.isVacRow) && isSynced
                                     ? 'bg-[#edf3f1]/70 text-[#004d43]'
                                     : ''
                                 }`}

@@ -243,7 +243,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
     { key: 'activeWorkers', label: 'Plantilla activa SSTT', emphasis: true, avgText: avgActiva },
   ];
 
-  const extraColsCount = showSsttSummary ? 8 : 2;
+  const extraColsCount = showSsttSummary ? 9 : 3;
 
   return (
     <section className="space-y-3">
@@ -509,6 +509,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#004d43]" title="Turnos de tarde">T</th>
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#004d43]" title="Turnos de noche">N</th>
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#004d43]" title="Horas nocturnas en el mes">Noct.</th>
+                  <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#946800]" title="Horas extra anotadas en los turnos del mes (×1,75 en Contabilidad)">H.Ext.</th>
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#7c9c96]" title="Bolsa anual de vacaciones">Bolsa</th>
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#7c9c96]" title="Vacaciones usadas en el mes">Vac.</th>
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#7c9c96]" title="Vacaciones restantes">Rest.</th>
@@ -518,7 +519,8 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
               ) : (
                 <>
                   <th className="w-14 px-2 py-2.5 text-center border-r border-[#027868] bg-[#004d43]">Trab.</th>
-                  <th className="w-16 px-2 py-2.5 text-center bg-[#004d43]">Noct.</th>
+                  <th className="w-16 px-2 py-2.5 text-center border-r border-[#027868] bg-[#004d43]">Noct.</th>
+                  <th className="w-16 px-2 py-2.5 text-center bg-[#946800]" title="Horas extra anotadas en el mes (×1,75 en Contabilidad)">H.Ext.</th>
                 </>
               )}
             </tr>
@@ -537,6 +539,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
               filteredMembers.map((member, mIdx) => {
                 let workCount = 0;
                 let nightHours = 0;
+                let extraHours = 0;
                 let tardeCount = 0;
                 let nocheCount = 0;
                 let vacCount = 0;
@@ -548,6 +551,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                   const cellEntries = wEntries.filter(e => e.memberId === member.id && e.dayIndex === d.dayIndex);
                   if (d.inMonth) {
                     cellEntries.forEach(e => {
+                      extraHours += Math.max(0, Number(e.extraHours || 0));
                       const sh = d.shiftMap.get(e.shiftTypeId);
                       if (!sh) return;
                       const code = normalizeCodeKey(sh.code);
@@ -606,28 +610,53 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                             const sh = d.shiftMap.get(e.shiftTypeId);
                             const code = sh ? sh.code : '?';
                             const vis = getShiftVisualStyle(sh);
+                            const extraH = Math.max(0, Number(e.extraHours || 0));
+                            const hasNote = Boolean((e.note || '').trim());
+                            const cellTooltip = [
+                              sh ? sh.name : '',
+                              extraH > 0 ? `+${formatHoursLabel(extraH)} extra` : '',
+                              hasNote ? `Nota: ${e.note}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ');
                             return (
-                              <div
-                                key={e.id}
-                                title={sh ? sh.name : ''}
-                                className="inline-flex items-center justify-center gap-0.5 px-1 py-0.5 rounded border text-[10px] font-mono-tabular font-bold w-full"
-                                style={{
-                                  backgroundColor: vis.bg,
-                                  borderColor: vis.border,
-                                  color: vis.text,
-                                }}
-                              >
-                                <span className="truncate">{code}</span>
-                                <button
-                                  type="button"
-                                  onClick={ce => {
-                                    ce.stopPropagation();
-                                    onDeleteEntryFromWeek(d.weekId, e.id);
+                              <div key={e.id} className="flex flex-col items-center w-full">
+                                <div
+                                  title={cellTooltip}
+                                  className="inline-flex items-center justify-center gap-0.5 px-1 py-0.5 rounded border text-[10px] font-mono-tabular font-bold w-full"
+                                  style={{
+                                    backgroundColor: vis.bg,
+                                    borderColor: vis.border,
+                                    color: vis.text,
                                   }}
-                                  className="opacity-60 hover:opacity-100 leading-none cursor-pointer"
                                 >
-                                  ×
-                                </button>
+                                  <span className="truncate">{code}</span>
+                                  <button
+                                    type="button"
+                                    onClick={ce => {
+                                      ce.stopPropagation();
+                                      onDeleteEntryFromWeek(d.weekId, e.id);
+                                    }}
+                                    className="opacity-60 hover:opacity-100 leading-none cursor-pointer"
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                                {extraH > 0 ? (
+                                  <span
+                                    title={cellTooltip}
+                                    className="mt-0.5 px-0.5 rounded bg-[#fef9e7] border border-[#c59316]/60 text-[#7c5800] text-[8.5px] font-mono-tabular font-bold leading-tight w-full text-center truncate"
+                                  >
+                                    +{formatHoursLabel(extraH).replace(' h', 'h')}
+                                  </span>
+                                ) : hasNote ? (
+                                  <span
+                                    title={`Nota: ${e.note}`}
+                                    className="text-[8.5px] text-[#7c5800] leading-none mt-0.5"
+                                  >
+                                    ✎
+                                  </span>
+                                ) : null}
                               </div>
                             );
                           })}
@@ -734,6 +763,13 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                         >
                           {nightHours > 0 ? formatHoursLabel(nightHours) : '0'}
                         </td>
+                        <td
+                          className={`px-1.5 py-2 text-center font-mono-tabular text-[11px] font-bold border-r border-slate-200 bg-[#fef9e7]/80 ${
+                            extraHours > 0 ? 'text-[#7c5800]' : 'text-slate-300'
+                          }`}
+                        >
+                          {extraHours > 0 ? `+${formatHoursLabel(extraHours)}` : '0'}
+                        </td>
                         <td className="px-1.5 py-2 text-center font-mono-tabular text-[11px] text-slate-700 border-r border-slate-200">
                           {bolsaVac}
                         </td>
@@ -756,11 +792,18 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                           {workCount}
                         </td>
                         <td
-                          className={`px-2 py-2 text-center font-mono-tabular text-[11px] font-semibold ${
+                          className={`px-2 py-2 text-center font-mono-tabular text-[11px] font-semibold border-r border-slate-200 ${
                             nightHours > 0 ? 'text-[#006356]' : 'text-slate-300'
                           }`}
                         >
                           {nightHours > 0 ? formatHoursLabel(nightHours) : '—'}
+                        </td>
+                        <td
+                          className={`px-2 py-2 text-center font-mono-tabular text-[11px] font-bold bg-[#fef9e7]/70 ${
+                            extraHours > 0 ? 'text-[#7c5800]' : 'text-slate-300'
+                          }`}
+                        >
+                          {extraHours > 0 ? `+${formatHoursLabel(extraHours)}` : '—'}
                         </td>
                       </>
                     )}
@@ -832,6 +875,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                     </td>
                   );
                 })}
+                <td className="px-2 py-2 border-r border-slate-200" />
                 <td className="px-2 py-2 border-r border-slate-200" />
                 <td className="px-2 py-2" />
               </tr>

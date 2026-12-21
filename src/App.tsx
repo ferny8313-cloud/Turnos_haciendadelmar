@@ -354,6 +354,12 @@ function clampStr(value: unknown, max: number): string {
   return String(value ?? '').trim().slice(0, max);
 }
 
+function sanitizeExtraHours(value: unknown): number {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(Math.min(24, num) * 100) / 100;
+}
+
 function TurnosProApp() {
   const [user, setUser] = useState<AppUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -396,6 +402,7 @@ function TurnosProApp() {
   const [vacationsYear, setVacationsYear] = useState<number>(() => new Date().getFullYear());
   const [yearEntriesByTeam, setYearEntriesByTeam] = useState<Record<string, ScheduleEntry[]>>({});
   const [loadingYearEntries, setLoadingYearEntries] = useState(false);
+  const [entriesMutationTick, setEntriesMutationTick] = useState(0);
 
   const localStoreRef = useRef<LocalDemoStore>(loadLocalDemoStore());
   const seededAbsencesRef = useRef<Set<string>>(new Set());
@@ -950,7 +957,7 @@ function TurnosProApp() {
     return () => {
       cancelled = true;
     };
-  }, [tab, user, activeTeam?.id, accountingYear, activeTeamScheduleCount, activeTeamCurrentEntriesCount]);
+  }, [tab, user, activeTeam?.id, accountingYear, activeTeamScheduleCount, activeTeamCurrentEntriesCount, entriesMutationTick]);
 
   useEffect(() => {
     setAiByTeam(prev => {
@@ -1059,39 +1066,57 @@ function TurnosProApp() {
     shiftTypeId: string,
     member: TeamMember,
     targetWeekStart = weekStart,
-    targetWeekLabel = weekLabel
+    targetWeekLabel = weekLabel,
+    details?: { extraHours?: number; note?: string }
   ) => {
     if (!user) return;
     const targetWeekId = weekIdFromMonday(targetWeekStart);
     const entryId = sanitizeId(`${member.id}__d${dayIndex}__${shiftTypeId}`);
+    const currentEntries = user.isLocalDemo
+      ? localStoreRef.current.entriesByTeamWeek[teamId]?.[targetWeekId] || []
+      : targetWeekId === weekId
+      ? workspaces[teamId]?.entries || []
+      : monthEntries[teamId]?.[targetWeekId] || [];
+    const existingForCell = currentEntries.find(
+      e => e.memberId === member.id && e.dayIndex === dayIndex
+    );
+
+    const extraHoursVal =
+      details?.extraHours !== undefined
+        ? sanitizeExtraHours(details.extraHours)
+        : sanitizeExtraHours(existingForCell?.extraHours);
+    const noteVal =
+      details?.note !== undefined
+        ? clampStr(details.note, 300)
+        : clampStr(existingForCell?.note || '', 300);
+
+    const nextRecord: ScheduleEntry = {
+      id: entryId,
+      ownerId: user.uid,
+      weekId: targetWeekId,
+      dayIndex,
+      shiftTypeId: sanitizeId(shiftTypeId),
+      memberId: sanitizeId(member.id),
+      memberName: clampStr(member.name, 80),
+      note: noteVal,
+      ...(extraHoursVal > 0 ? { extraHours: extraHoursVal } : {}),
+    };
 
     if (user.isLocalDemo) {
       const store = localStoreRef.current;
       if (!store.entriesByTeamWeek[teamId]) store.entriesByTeamWeek[teamId] = {};
       const existing = store.entriesByTeamWeek[teamId][targetWeekId] || [];
       const filtered = existing.filter(e => !(e.memberId === member.id && e.dayIndex === dayIndex));
-      filtered.push({
-        id: entryId,
-        ownerId: user.uid,
-        weekId: targetWeekId,
-        dayIndex,
-        shiftTypeId,
-        memberId: member.id,
-        memberName: clampStr(member.name, 80),
-        note: '',
-      });
+      filtered.push(nextRecord);
       store.entriesByTeamWeek[teamId][targetWeekId] = filtered;
       await ensureScheduleDoc(teamId, targetWeekStart, targetWeekLabel);
+      setEntriesMutationTick(t => t + 1);
       return;
     }
 
     await ensureScheduleDoc(teamId, targetWeekStart, targetWeekLabel);
-    const currentEntries =
-      targetWeekId === weekId
-        ? workspaces[teamId]?.entries || []
-        : monthEntries[teamId]?.[targetWeekId] || [];
     const toRemove = currentEntries.filter(
-      e => e.memberId === member.id && e.dayIndex === dayIndex
+      e => e.memberId === member.id && e.dayIndex === dayIndex && e.id !== entryId
     );
 
     const colPath = entriesColPath(user.uid, teamId, targetWeekId);
@@ -1100,17 +1125,9 @@ function TurnosProApp() {
       toRemove.forEach(e => {
         batch.delete(entryDoc(user.uid, teamId, targetWeekId, e.id));
       });
-      batch.set(entryDoc(user.uid, teamId, targetWeekId, entryId), {
-        id: entryId,
-        ownerId: user.uid,
-        weekId: targetWeekId,
-        dayIndex,
-        shiftTypeId: sanitizeId(shiftTypeId),
-        memberId: sanitizeId(member.id),
-        memberName: clampStr(member.name, 80),
-        note: '',
-      });
+      batch.set(entryDoc(user.uid, teamId, targetWeekId, entryId), nextRecord);
       await batch.commit();
+      setEntriesMutationTick(t => t + 1);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, colPath);
     }
@@ -1125,11 +1142,13 @@ function TurnosProApp() {
         store.entriesByTeamWeek[teamId][targetWeekId] = list.filter(e => e.id !== entryId);
       }
       syncLocalDemoToReact(weekId, monthRows);
+      setEntriesMutationTick(t => t + 1);
       return;
     }
     const path = `${entriesColPath(user.uid, teamId, targetWeekId)}/${sanitizeId(entryId)}`;
     try {
       await deleteDoc(entryDoc(user.uid, teamId, targetWeekId, entryId));
+      setEntriesMutationTick(t => t + 1);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, path);
     }
@@ -1151,6 +1170,18 @@ function TurnosProApp() {
       return;
     }
     const newId = sanitizeId(`${targetMember.id}__d${targetDayIndex}__${targetShiftId}`);
+    const extraHoursVal = sanitizeExtraHours(oldEntry.extraHours);
+    const movedRecord: ScheduleEntry = {
+      id: newId,
+      ownerId: user.uid,
+      weekId,
+      dayIndex: targetDayIndex,
+      shiftTypeId: sanitizeId(targetShiftId),
+      memberId: sanitizeId(targetMember.id),
+      memberName: clampStr(targetMember.name, 80),
+      note: clampStr(oldEntry.note || '', 300),
+      ...(extraHoursVal > 0 ? { extraHours: extraHoursVal } : {}),
+    };
 
     if (user.isLocalDemo) {
       const store = localStoreRef.current;
@@ -1158,20 +1189,12 @@ function TurnosProApp() {
       const filtered = list.filter(
         e => e.id !== entryId && !(e.memberId === targetMember.id && e.dayIndex === targetDayIndex)
       );
-      filtered.push({
-        id: newId,
-        ownerId: user.uid,
-        weekId,
-        dayIndex: targetDayIndex,
-        shiftTypeId: targetShiftId,
-        memberId: targetMember.id,
-        memberName: clampStr(targetMember.name, 80),
-        note: clampStr(oldEntry.note || '', 300),
-      });
+      filtered.push(movedRecord);
       if (!store.entriesByTeamWeek[teamId]) store.entriesByTeamWeek[teamId] = {};
       store.entriesByTeamWeek[teamId][weekId] = filtered;
       syncLocalDemoToReact(weekId, monthRows);
       setSelectedEntry(null);
+      setEntriesMutationTick(t => t + 1);
       return;
     }
 
@@ -1183,18 +1206,10 @@ function TurnosProApp() {
       const batch = writeBatch(db);
       batch.delete(entryDoc(user.uid, teamId, weekId, entryId));
       replacing.forEach(e => batch.delete(entryDoc(user.uid, teamId, weekId, e.id)));
-      batch.set(entryDoc(user.uid, teamId, weekId, newId), {
-        id: newId,
-        ownerId: user.uid,
-        weekId,
-        dayIndex: targetDayIndex,
-        shiftTypeId: sanitizeId(targetShiftId),
-        memberId: sanitizeId(targetMember.id),
-        memberName: clampStr(targetMember.name, 80),
-        note: clampStr(oldEntry.note || '', 300),
-      });
+      batch.set(entryDoc(user.uid, teamId, weekId, newId), movedRecord);
       await batch.commit();
       setSelectedEntry(null);
+      setEntriesMutationTick(t => t + 1);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, colPath);
     }
@@ -2621,6 +2636,7 @@ function TurnosProApp() {
       existingSnap.docs.forEach(d => batch.delete(d.ref));
       finalEntries.forEach(entry => {
         const cleanId = sanitizeId(`${entry.memberId}__d${entry.dayIndex}__${entry.shiftTypeId}`);
+        const extra = sanitizeExtraHours(entry.extraHours);
         batch.set(entryDoc(user.uid, teamId, targetWeekId, cleanId), {
           id: cleanId,
           ownerId: user.uid,
@@ -2630,9 +2646,11 @@ function TurnosProApp() {
           memberId: sanitizeId(entry.memberId),
           memberName: clampStr(entry.memberName, 80),
           note: clampStr(entry.note || '', 300),
+          ...(extra > 0 ? { extraHours: extra } : {}),
         });
       });
       await batch.commit();
+      setEntriesMutationTick(t => t + 1);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, colPath);
     }
@@ -3546,7 +3564,17 @@ function TurnosProApp() {
           ws={workspaces[cellPicker.teamId]}
           weekStart={weekStart}
           weekId={weekId}
-          onAssign={(sId, m) => setMemberDayShift(cellPicker.teamId, cellPicker.dayIndex, sId, m)}
+          onAssign={(sId, m, details) =>
+            setMemberDayShift(
+              cellPicker.teamId,
+              cellPicker.dayIndex,
+              sId,
+              m,
+              weekStart,
+              weekLabel,
+              details
+            )
+          }
           onDeleteEntry={eId => deleteEntry(cellPicker.teamId, eId)}
           onClose={() => setCellPicker(null)}
         />
@@ -3557,14 +3585,15 @@ function TurnosProApp() {
           picker={monthPicker}
           ws={workspaces[monthPicker.teamId]}
           monthEntries={monthEntries[monthPicker.teamId] || {}}
-          onAssign={(sId, m) =>
+          onAssign={(sId, m, details) =>
             setMemberDayShift(
               monthPicker.teamId,
               monthPicker.dayIndex,
               sId,
               m,
               monthPicker.weekStart,
-              monthPicker.weekLabel
+              monthPicker.weekLabel,
+              details
             )
           }
           onDeleteEntry={eId => deleteEntry(monthPicker.teamId, eId, monthPicker.weekId)}
