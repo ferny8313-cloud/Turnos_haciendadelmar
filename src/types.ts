@@ -3,6 +3,7 @@ export type ScheduleScope = 'semana' | 'mes';
 export type ViewMode = 'all' | 'single';
 export type StatsPeriod = 'semana' | 'mes' | 'todo';
 export type RotationMode = 'auto' | 'weekly_same_shift' | 'balance_mixed' | 'fixed_shift_rotate_rest' | 'sstt_sat_fri_1t';
+export type PlanTargetGroup = 'all' | 'sstt' | 'piscina';
 
 export interface FirebaseConfig {
   projectId: string;

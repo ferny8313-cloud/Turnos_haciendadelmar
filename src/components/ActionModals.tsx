@@ -5,6 +5,7 @@ import {
   GroupRuleProfile,
   MemberModalState,
   MonthPickerState,
+  PlanTargetGroup,
   RotationMode,
   RotationOptions,
   ScheduleEntry,
@@ -15,6 +16,7 @@ import {
   TeamModalState,
   TeamWorkspace,
 } from '../types';
+import { SsttRotationPreview } from './SsttRotationPreview';
 import {
   addDays,
   applyOverrides,
@@ -555,13 +557,20 @@ export const AiWeeksModal: React.FC<{
   team: Team;
   weekStart: string;
   selectedCount: number;
+  targetGroup?: PlanTargetGroup;
   onSelectCount: (count: number) => void;
   onConfirm: () => void;
   onClose: () => void;
-}> = ({ team, weekStart, selectedCount, onSelectCount, onConfirm, onClose }) => {
+}> = ({ team, weekStart, selectedCount, targetGroup = 'all', onSelectCount, onConfirm, onClose }) => {
   const previewWeeks = Array.from({ length: selectedCount }, (_, i) =>
     formatWeekLabel(addDays(weekStart, i * 7))
   );
+  const groupLabel =
+    targetGroup === 'sstt'
+      ? 'Solo SSTT (Piscineros intactos)'
+      : targetGroup === 'piscina'
+      ? 'Solo Piscineros (SSTT intacto)'
+      : 'Ambos (SSTT + Piscineros)';
 
   return (
     <div
@@ -575,7 +584,7 @@ export const AiWeeksModal: React.FC<{
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h3 className="text-base font-bold text-slate-900">Organizar turnos con IA</h3>
-            <p className="text-xs text-slate-500">Equipo: {team.name}</p>
+            <p className="text-xs text-slate-500">Equipo: {team.name} · {groupLabel}</p>
           </div>
           <button
             type="button"
@@ -1411,6 +1420,7 @@ export interface MonthPlanDetectedAbsence {
   shiftName: string;
   daysText: string;
   daysCount: number;
+  source?: 'cuadrante' | 'plan' | 'ambos';
 }
 
 export interface MonthInspectResult {
@@ -1431,16 +1441,19 @@ export const MonthPlanModal: React.FC<{
   currentMonthCursor: { year: number; month: number };
   initialInstructions: string;
   initialRotationOptions?: RotationOptions;
+  initialTargetGroup?: PlanTargetGroup;
   onSaveRotationOptions?: (patch: Partial<RotationOptions>) => void;
   onInspectMonth: (targetYear: number, targetMonth0: number) => Promise<MonthInspectResult>;
   onExecutePlan: (params: {
     targetYear: number;
     targetMonth0: number;
     mode: 'ai' | 'local' | 'copy_prev';
+    targetGroup: PlanTargetGroup;
     instructions: string;
     rotationOptionsPatch?: Partial<RotationOptions>;
     onlyEmptyDays: boolean;
     addedAbsenceRanges: MonthAbsenceRangeInput[];
+    excludedAbsenceKeys?: string[];
     existingByWeek: Record<string, ScheduleEntry[]>;
     onProgress: (msg: string) => void;
   }) => Promise<MonthPlanReport>;
@@ -1451,22 +1464,32 @@ export const MonthPlanModal: React.FC<{
   currentMonthCursor,
   initialInstructions,
   initialRotationOptions,
+  initialTargetGroup,
   onSaveRotationOptions,
   onInspectMonth,
   onExecutePlan,
   onClose,
 }) => {
   const baseRot = initialRotationOptions || DEFAULT_ROTATION_OPTIONS;
+  const activeMembersAll = ws.teamMembers.filter(m => m.active);
+  const hasBothGroupsInit =
+    activeMembersAll.some(m => !isPiscineroMember(m)) && activeMembersAll.some(m => isPiscineroMember(m));
+
   const [chosenMonth, setChosenMonth] = useState<{ year: number; month: number }>(() => {
     const nextDt = new Date(currentMonthCursor.year, currentMonthCursor.month + 1, 1);
     return { year: nextDt.getFullYear(), month: nextDt.getMonth() };
   });
 
-  const [mode, setMode] = useState<'ai' | 'local' | 'copy_prev'>('ai');
+  const [targetGroup, setTargetGroup] = useState<PlanTargetGroup>(() =>
+    hasBothGroupsInit ? initialTargetGroup || 'sstt' : 'all'
+  );
+  const [mode, setMode] = useState<'ai' | 'local' | 'copy_prev'>('local');
   const [instructions, setInstructions] = useState(initialInstructions || '');
   const [onlyEmptyDays, setOnlyEmptyDays] = useState(false);
 
-  const [activeRuleTab, setActiveRuleTab] = useState<'sstt' | 'piscina'>('sstt');
+  const [activeRuleTab, setActiveRuleTab] = useState<'sstt' | 'piscina'>(() =>
+    initialTargetGroup === 'piscina' ? 'piscina' : 'sstt'
+  );
   const [ssttRules, setSsttRules] = useState<GroupRuleProfile>(() =>
     resolveGroupRules(baseRot, 'sstt')
   );
@@ -1493,16 +1516,13 @@ export const MonthPlanModal: React.FC<{
     .filter(s => s.active && isAbsenceShift(s) && s.id !== 'estado_libre')
     .sort((a, b) => a.sortOrder - b.sortOrder);
 
-  const defaultAbsId =
-    absenceOptions.find(s => s.id === 'estado_vacaciones' || s.code.toUpperCase() === 'V')?.id ||
-    absenceOptions[0]?.id ||
-    '';
-
-  const [rangeMemberId, setRangeMemberId] = useState<string>(activeMembers[0]?.id || '');
-  const [rangeShiftId, setRangeShiftId] = useState<string>(defaultAbsId);
-  const [rangeStartDay, setRangeStartDay] = useState<number>(1);
-  const [rangeEndDay, setRangeEndDay] = useState<number>(7);
+  const [enableAddRange, setEnableAddRange] = useState(false);
+  const [rangeMemberId, setRangeMemberId] = useState<string>('');
+  const [rangeShiftId, setRangeShiftId] = useState<string>('');
+  const [rangeStartDay, setRangeStartDay] = useState<number | ''>('');
+  const [rangeEndDay, setRangeEndDay] = useState<number | ''>('');
   const [addedRanges, setAddedRanges] = useState<MonthAbsenceRangeInput[]>([]);
+  const [excludedDetectedKeys, setExcludedDetectedKeys] = useState<string[]>([]);
 
   const [busy, setBusy] = useState(false);
   const [progressMsg, setProgressMsg] = useState<string | null>(null);
@@ -1527,8 +1547,8 @@ export const MonthPlanModal: React.FC<{
   };
 
   React.useEffect(() => {
-    setRangeEndDay(prev => Math.min(prev, daysInChosenMonth));
-    setRangeStartDay(prev => Math.min(prev, daysInChosenMonth));
+    setRangeEndDay(prev => (prev === '' ? '' : Math.min(prev, daysInChosenMonth)));
+    setRangeStartDay(prev => (prev === '' ? '' : Math.min(prev, daysInChosenMonth)));
     setAddedRanges(prev =>
       prev.map(r => ({
         ...r,
@@ -1546,6 +1566,7 @@ export const MonthPlanModal: React.FC<{
         if (cancelled) return;
         setDetectedSummary(res.detectedSummary || []);
         setExistingByWeek(res.existingByWeek || {});
+        setExcludedDetectedKeys([]);
       })
       .catch(() => {
         if (cancelled) return;
@@ -1563,7 +1584,7 @@ export const MonthPlanModal: React.FC<{
   const handleAddRange = () => {
     const member = activeMembers.find(m => m.id === rangeMemberId);
     const sh = absenceOptions.find(s => s.id === rangeShiftId);
-    if (!member || !sh) return;
+    if (!member || !sh || rangeStartDay === '' || rangeEndDay === '') return;
     const lo = Math.max(1, Math.min(daysInChosenMonth, Math.min(rangeStartDay, rangeEndDay)));
     const hi = Math.max(1, Math.min(daysInChosenMonth, Math.max(rangeStartDay, rangeEndDay)));
     setAddedRanges(prev => [
@@ -1579,6 +1600,10 @@ export const MonthPlanModal: React.FC<{
         endDay: hi,
       },
     ]);
+    setRangeMemberId('');
+    setRangeShiftId('');
+    setRangeStartDay('');
+    setRangeEndDay('');
   };
 
   const buildRotationPatch = (): Partial<RotationOptions> => ({
@@ -1610,10 +1635,12 @@ export const MonthPlanModal: React.FC<{
         targetYear: chosen.year,
         targetMonth0: chosen.month,
         mode,
+        targetGroup: ssttMembers.length > 0 && piscinaMembers.length > 0 ? targetGroup : 'all',
         instructions,
         rotationOptionsPatch,
         onlyEmptyDays,
         addedAbsenceRanges: addedRanges,
+        excludedAbsenceKeys: excludedDetectedKeys,
         existingByWeek,
         onProgress: msg => setProgressMsg(msg),
       });
@@ -1728,6 +1755,57 @@ export const MonthPlanModal: React.FC<{
               </div>
             )}
 
+            {ssttMembers.length > 0 && piscinaMembers.length > 0 && (
+              <div className="rounded-xl border border-[#006356]/30 bg-[#f6f8f7] p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block font-bold text-slate-800">
+                    ¿Qué colectivo quieres generar dentro de {team.name}?
+                  </label>
+                  <span className="text-[11px] text-slate-500">El otro colectivo no se modifica</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    {
+                      id: 'sstt' as const,
+                      title: `Solo SSTT (${ssttMembers.length})`,
+                      desc: 'No toca los turnos de Piscineros',
+                    },
+                    {
+                      id: 'piscina' as const,
+                      title: `Solo Piscineros (${piscinaMembers.length})`,
+                      desc: 'No toca los turnos de SSTT',
+                    },
+                    {
+                      id: 'all' as const,
+                      title: `Ambos (${activeCount})`,
+                      desc: 'Genera los dos por separado',
+                    },
+                  ].map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setTargetGroup(opt.id);
+                        if (opt.id === 'sstt') setActiveRuleTab('sstt');
+                        if (opt.id === 'piscina') setActiveRuleTab('piscina');
+                      }}
+                      className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                        targetGroup === opt.id
+                          ? opt.id === 'piscina'
+                            ? 'border-[#0e7490] bg-cyan-50 text-[#0e7490] ring-2 ring-[#0e7490]/20'
+                            : 'border-[#006356] bg-[#edf3f1] text-[#004d43] ring-2 ring-[#006356]/20'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{opt.title}</div>
+                      <div className="text-[10.5px] opacity-80 mt-0.5">{opt.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="block font-semibold text-slate-800">1. ¿Qué mes completo quieres configurar?</label>
@@ -1796,46 +1874,101 @@ export const MonthPlanModal: React.FC<{
                 {inspectLoading && <span className="text-[11px] text-[#006356] font-medium">Comprobando mes...</span>}
               </div>
 
-              {!inspectLoading && detectedSummary.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[11px] font-semibold text-[#004d43]">
-                    Ya anotadas en el cuadrante de {chosenLabel}:
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {detectedSummary.map((item, idx) => {
-                      const sh = ws.shiftTypes.find(s => s.id === item.shiftTypeId);
-                      const fallbackShift: ShiftType = {
-                        id: item.shiftTypeId,
-                        name: item.shiftName,
-                        code: item.shiftCode,
-                        startTime: '00:00',
-                        endTime: '00:00',
-                        color: '#9333EA',
-                        minStaff: 0,
-                        maxStaff: 50,
-                        sortOrder: 0,
-                        active: true,
-                      };
-                      const vis = getShiftVisualStyle(sh || fallbackShift);
-                      return (
-                        <span
-                          key={`${item.memberId}_${item.shiftTypeId}_${idx}`}
-                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-800"
-                        >
-                          <span
-                            className="px-1.5 py-0.5 rounded font-bold text-[10px]"
-                            style={{ backgroundColor: vis.bg, color: vis.text }}
+              {!inspectLoading && detectedSummary.length > 0 && (() => {
+                const visibleDetected = detectedSummary.filter(
+                  item => !excludedDetectedKeys.includes(`${item.memberId}::${item.shiftTypeId}`)
+                );
+                const allKeys = detectedSummary.map(item => `${item.memberId}::${item.shiftTypeId}`);
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] font-semibold text-[#004d43]">
+                        Ya anotadas en {chosenLabel} (pulsa × si alguna es errónea para sustituirla):
+                      </div>
+                      <div className="flex items-center gap-2 text-[10.5px]">
+                        {visibleDetected.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setExcludedDetectedKeys(allKeys)}
+                            className="text-rose-700 hover:underline font-semibold cursor-pointer"
                           >
-                            {item.shiftCode}
-                          </span>
-                          <span className="font-semibold">{item.memberName}</span>
-                          <span className="text-slate-500">días {item.daysText}</span>
-                        </span>
-                      );
-                    })}
+                            Ignorar todas
+                          </button>
+                        )}
+                        {excludedDetectedKeys.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setExcludedDetectedKeys([])}
+                            className="text-[#006356] hover:underline font-semibold cursor-pointer"
+                          >
+                            Restaurar ({excludedDetectedKeys.length})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {visibleDetected.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {visibleDetected.map((item, idx) => {
+                          const sh = ws.shiftTypes.find(s => s.id === item.shiftTypeId);
+                          const fallbackShift: ShiftType = {
+                            id: item.shiftTypeId,
+                            name: item.shiftName,
+                            code: item.shiftCode,
+                            startTime: '00:00',
+                            endTime: '00:00',
+                            color: '#9333EA',
+                            minStaff: 0,
+                            maxStaff: 50,
+                            sortOrder: 0,
+                            active: true,
+                          };
+                          const vis = getShiftVisualStyle(sh || fallbackShift);
+                          const itemKey = `${item.memberId}::${item.shiftTypeId}`;
+                          const srcLabel =
+                            item.source === 'plan'
+                              ? 'Plan anual'
+                              : item.source === 'ambos'
+                              ? 'Cuadrante + Plan'
+                              : 'Cuadrante';
+                          return (
+                            <span
+                              key={`${itemKey}_${idx}`}
+                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-800"
+                            >
+                              <span
+                                className="px-1.5 py-0.5 rounded font-bold text-[10px]"
+                                style={{ backgroundColor: vis.bg, color: vis.text }}
+                              >
+                                {item.shiftCode}
+                              </span>
+                              <span className="font-semibold">{item.memberName}</span>
+                              <span className="text-slate-500">días {item.daysText}</span>
+                              <span className="text-[9.5px] px-1 py-0.5 rounded bg-slate-100 text-slate-500">
+                                {srcLabel}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setExcludedDetectedKeys(prev => (prev.includes(itemKey) ? prev : [...prev, itemKey]))}
+                                className="ml-0.5 text-slate-400 hover:text-rose-700 font-bold cursor-pointer"
+                                title="Ignorar esta ausencia al generar (se sustituirá por turno)"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                        Se ignorarán todas las ausencias previas de {chosenLabel} al generar el mes.
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {!inspectLoading && detectedSummary.length === 0 && (
                 <div className="text-[11px] text-slate-500 italic">
@@ -1845,76 +1978,121 @@ export const MonthPlanModal: React.FC<{
 
               {activeMembers.length > 0 && absenceOptions.length > 0 && (
                 <div className="pt-2 border-t border-[#d8e1de]/80 space-y-2">
-                  <div className="text-[11px] font-semibold text-slate-700">
-                    Añadir vacaciones o ausencia para un tramo de {chosenLabel}:
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-end">
-                    <div className="sm:col-span-4">
-                      <label className="block text-[10px] text-slate-500 mb-0.5">Persona</label>
-                      <select
-                        disabled={busy}
-                        value={rangeMemberId}
-                        onChange={e => setRangeMemberId(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
-                      >
-                        {activeMembers.map(m => (
-                          <option key={m.id} value={m.id}>
-                            {m.name}
-                          </option>
-                        ))}
-                      </select>
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={enableAddRange}
+                      onChange={e => {
+                        const next = e.target.checked;
+                        setEnableAddRange(next);
+                        if (!next) {
+                          setRangeMemberId('');
+                          setRangeShiftId('');
+                          setRangeStartDay('');
+                          setRangeEndDay('');
+                        }
+                      }}
+                      className="rounded border-slate-300 text-[#006356]"
+                    />
+                    <span className="text-[11px] font-semibold text-slate-800">
+                      Añadir vacaciones o ausencia para un tramo de {chosenLabel} (opcional)
+                    </span>
+                  </label>
+
+                  {!enableAddRange && addedRanges.length === 0 && (
+                    <div className="text-[11px] text-slate-500 pl-5">
+                      Sin tramos adicionales. Déjalo desmarcado si no quieres añadir vacaciones ni ausencias nuevas.
                     </div>
-                    <div className="sm:col-span-3">
-                      <label className="block text-[10px] text-slate-500 mb-0.5">Motivo</label>
-                      <select
-                        disabled={busy}
-                        value={rangeShiftId}
-                        onChange={e => setRangeShiftId(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
-                      >
-                        {absenceOptions.map(s => (
-                          <option key={s.id} value={s.id}>
-                            {s.code} · {s.name}
-                          </option>
-                        ))}
-                      </select>
+                  )}
+
+                  {enableAddRange && (
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-end pl-1">
+                      <div className="sm:col-span-4">
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Persona</label>
+                        <select
+                          disabled={busy}
+                          value={rangeMemberId}
+                          onChange={e => setRangeMemberId(e.target.value)}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                        >
+                          <option value="">— Ninguna —</option>
+                          {activeMembers.map(m => (
+                            <option key={m.id} value={m.id}>
+                              {m.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Motivo</label>
+                        <select
+                          disabled={busy}
+                          value={rangeShiftId}
+                          onChange={e => setRangeShiftId(e.target.value)}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                        >
+                          <option value="">— Sin motivo —</option>
+                          {absenceOptions.map(s => (
+                            <option key={s.id} value={s.id}>
+                              {s.code} · {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Del día</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={daysInChosenMonth}
+                          disabled={busy}
+                          value={rangeStartDay}
+                          placeholder="Día"
+                          onChange={e => {
+                            const val = e.target.value;
+                            if (val === '') {
+                              setRangeStartDay('');
+                            } else {
+                              setRangeStartDay(Math.max(1, Math.min(daysInChosenMonth, Number(val))));
+                            }
+                          }}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Al día</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={daysInChosenMonth}
+                          disabled={busy}
+                          value={rangeEndDay}
+                          placeholder="Día"
+                          onChange={e => {
+                            const val = e.target.value;
+                            if (val === '') {
+                              setRangeEndDay('');
+                            } else {
+                              setRangeEndDay(Math.max(1, Math.min(daysInChosenMonth, Number(val))));
+                            }
+                          }}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div className="sm:col-span-1">
+                        <button
+                          type="button"
+                          disabled={busy || !rangeMemberId || !rangeShiftId || rangeStartDay === '' || rangeEndDay === ''}
+                          onClick={handleAddRange}
+                          className="w-full py-1.5 px-2 rounded-lg border border-[#006356] bg-white text-[#006356] hover:bg-[#edf3f1] disabled:opacity-40 disabled:cursor-not-allowed font-bold cursor-pointer"
+                          title="Añadir tramo"
+                        >
+                          +
+                        </button>
+                      </div>
                     </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[10px] text-slate-500 mb-0.5">Del día</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={daysInChosenMonth}
-                        disabled={busy}
-                        value={rangeStartDay}
-                        onChange={e => setRangeStartDay(Math.max(1, Math.min(daysInChosenMonth, Number(e.target.value || 1))))}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[10px] text-slate-500 mb-0.5">Al día</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={daysInChosenMonth}
-                        disabled={busy}
-                        value={rangeEndDay}
-                        onChange={e => setRangeEndDay(Math.max(1, Math.min(daysInChosenMonth, Number(e.target.value || 1))))}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs"
-                      />
-                    </div>
-                    <div className="sm:col-span-1">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleAddRange}
-                        className="w-full py-1.5 px-2 rounded-lg border border-[#006356] bg-white text-[#006356] hover:bg-[#edf3f1] font-bold cursor-pointer"
-                        title="Añadir tramo"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
+                  )}
 
                   {addedRanges.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
@@ -2021,17 +2199,7 @@ export const MonthPlanModal: React.FC<{
                     </div>
 
                     {ssttRules.rotationMode === 'sstt_sat_fri_1t' && (
-                      <div className="rounded-lg border border-[#006356]/30 bg-[#edf3f1]/80 px-3 py-2 text-[11px] text-[#004d43] space-y-1">
-                        <div className="font-bold">
-                          Pauta SSTT activa (Sábado → Viernes · 1 Tarde/día · Finde siempre 2M + 1T):
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-0.5 text-[10.5px] font-medium">
-                          <span>• 1 técnico: <strong className="font-mono">M M M D D T T</strong> (arranca T el sábado)</span>
-                          <span>• 1 técnico: <strong className="font-mono">T T T T T D D</strong> (continúa T lun–vie)</span>
-                          <span>• 2 técnicos: <strong className="font-mono">M M M D D M M</strong> (cubren M finde, libran J–V)</span>
-                          <span>• Resto equipo: <strong className="font-mono">M M M M M D D</strong> (equilibrando tardes y findes)</span>
-                        </div>
-                      </div>
+                      <SsttRotationPreview />
                     )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
@@ -2286,7 +2454,11 @@ export const MonthPlanModal: React.FC<{
                 {busy
                   ? 'Procesando...'
                   : mode === 'copy_prev'
-                  ? `Copiar a ${chosenLabel}`
+                  ? `Copiar ${targetGroup === 'sstt' ? 'SSTT' : targetGroup === 'piscina' ? 'Piscineros' : ''} a ${chosenLabel}`
+                  : targetGroup === 'sstt' && ssttMembers.length > 0 && piscinaMembers.length > 0
+                  ? `Generar solo SSTT · ${chosenLabel}`
+                  : targetGroup === 'piscina' && ssttMembers.length > 0 && piscinaMembers.length > 0
+                  ? `Generar solo Piscineros · ${chosenLabel}`
                   : `Generar ${chosenLabel}`}
               </button>
             </div>

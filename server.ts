@@ -96,9 +96,19 @@ async function startServer() {
         return String(s.id || '').startsWith('turno_piscina_') || s.id === 'turno_m6' || n.includes('piscina') || s.code === 'M6';
       };
 
+      const targetGroup: 'all' | 'sstt' | 'piscina' =
+        body.targetGroup === 'sstt' || body.targetGroup === 'piscina' ? body.targetGroup : 'all';
+      const scopedMembers =
+        targetGroup === 'sstt'
+          ? activeMembers.filter(m => !isPoolMember(m))
+          : targetGroup === 'piscina'
+          ? activeMembers.filter(m => isPoolMember(m))
+          : activeMembers;
+
       const contextPayload = {
         weekStart: String(body.weekStart || ''),
         weekLabel: String(body.weekLabel || ''),
+        targetGroup,
         rotationStep: Number(body.rotationStep || 1),
         totalWeeksToGenerate: Number(body.totalWeeksToGenerate || 1),
         instructions: String(body.instructions || ''),
@@ -119,7 +129,7 @@ async function startServer() {
           maxStaff: Number(s.maxStaff || 0),
           hasNightHours: Boolean(s.hasNightHours),
         })),
-        teamMembers: activeMembers.map(m => {
+        teamMembers: scopedMembers.map(m => {
           const piscinero = isPoolMember(m);
           return {
             id: m.id,
@@ -254,7 +264,7 @@ async function startServer() {
       });
 
       const parsed = JSON.parse(interaction.output_text || '{}');
-      const memberMap = new Map(activeMembers.map(m => [m.id, m]));
+      const memberMap = new Map(scopedMembers.map(m => [m.id, m]));
       const shiftMap = new Map(activeShifts.map(s => [s.id, s]));
       const seenCell = new Set<string>();
       const validAssignments: Array<{
@@ -311,6 +321,9 @@ async function startServer() {
       const workShifts = activeShifts.filter(s => !isAbsence(s));
       for (let d = 0; d < 7; d++) {
         for (const sh of workShifts) {
+          const pSh = isPoolShift(sh);
+          if (targetGroup === 'sstt' && pSh) continue;
+          if (targetGroup === 'piscina' && !pSh) continue;
           const count = validAssignments.filter(a => a.dayIndex === d && a.shiftTypeId === sh.id).length;
           const minS = Number(sh.minStaff || 0);
           if (count < minS) {

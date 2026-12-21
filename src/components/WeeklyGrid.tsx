@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AiTeamState,
   AppTab,
+  PlanTargetGroup,
   RotationOptions,
   ScheduleEntry,
   ShiftType,
@@ -58,8 +59,9 @@ interface WeeklyGridProps {
   onUpdateRotation: (patch: Partial<RotationOptions>) => void;
   onAskCriteria: () => void;
   onSendChat: () => void;
-  onOpenWeeksModal: () => void;
-  onGenerateLocalRules: () => void;
+  onOpenWeeksModal: (targetGroup: PlanTargetGroup) => void;
+  onGenerateLocalRules: (targetGroup: PlanTargetGroup) => void;
+  onOpenPlanMonth?: (initialGroup?: PlanTargetGroup) => void;
 }
 
 export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
@@ -97,6 +99,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
   onSendChat,
   onOpenWeeksModal,
   onGenerateLocalRules,
+  onOpenPlanMonth,
 }) => {
   const [showQuickShift, setShowQuickShift] = useState(false);
   const [qsName, setQsName] = useState('');
@@ -362,6 +365,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
         onSendChat={onSendChat}
         onOpenWeeksModal={onOpenWeeksModal}
         onGenerateLocalRules={onGenerateLocalRules}
+        onOpenPlanMonth={onOpenPlanMonth}
         weekVacationNotes={weekVacationNotes}
         hasAnnualVacationPlanForYear={hasAnnualVacationPlanForYear}
         onGoToVacationsTab={() => onGoToTab('vacaciones')}

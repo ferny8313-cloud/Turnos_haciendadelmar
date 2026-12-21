@@ -1,4 +1,4 @@
-import { AiChatMessage, GroupRuleProfile, RotationOptions, ShiftType, TeamMember } from '../types';
+import { AiChatMessage, GroupRuleProfile, PlanTargetGroup, RotationOptions, ShiftType, TeamMember } from '../types';
 import {
   classifyShiftPeriod,
   DAYS,
@@ -46,6 +46,7 @@ export interface ScheduleApiPayload {
   lockedAbsences?: LockedAbsenceInput[];
   rotationStep?: number;
   totalWeeksToGenerate?: number;
+  targetGroup?: PlanTargetGroup;
 }
 
 function normPlannerText(str: string): string {
@@ -308,6 +309,23 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
       const clausePairs = extractRestDayPairsFromText(clause);
       const clauseDays = Array.from(new Set([...extractSingleDaysFromText(clause), ...clausePairs.flat()]));
 
+      const isNegatedOrMeta =
+        cn.includes('sin vacacion') ||
+        cn.includes('no vacacion') ||
+        cn.includes('no tiene vacacion') ||
+        cn.includes('no esta de vacacion') ||
+        cn.includes('no esta en vacacion') ||
+        cn.includes('quitar vacacion') ||
+        cn.includes('borrar vacacion') ||
+        cn.includes('eliminar vacacion') ||
+        cn.includes('sin baja') ||
+        cn.includes('no baja') ||
+        cn.includes('quitar baja') ||
+        cn.includes('no tiene baja') ||
+        cn.includes('respetar obligatoriamente') ||
+        cn.includes('ausencias/vacaciones confirmadas');
+      if (isNegatedOrMeta) return;
+
       const matchedAbsence = absenceShifts.find(s => {
         const sName = normPlannerText(s.name);
         const sCode = normPlannerText(s.code);
@@ -344,8 +362,12 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
     });
   };
 
-  const ssttGroup = orderedMembers.filter(m => !isPiscineroMember(m));
-  const piscinaGroup = orderedMembers.filter(m => isPiscineroMember(m));
+  const targetGroup: PlanTargetGroup = payload.targetGroup || 'all';
+  const includeSstt = targetGroup !== 'piscina';
+  const includePiscina = targetGroup !== 'sstt';
+
+  const ssttGroup = includeSstt ? orderedMembers.filter(m => !isPiscineroMember(m)) : [];
+  const piscinaGroup = includePiscina ? orderedMembers.filter(m => isPiscineroMember(m)) : [];
 
   const sharedContextText = [
     baseInstructions,
@@ -819,7 +841,13 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
     }
   }
 
-  const genericMembers = ssttHandledBySatFri ? piscinaGroup : orderedMembers;
+  const genericMembers = ssttHandledBySatFri
+    ? piscinaGroup
+    : targetGroup === 'sstt'
+    ? ssttGroup
+    : targetGroup === 'piscina'
+    ? piscinaGroup
+    : orderedMembers;
 
   const memberPlans = genericMembers.map(member => {
     const isPiscinero = isPiscineroMember(member);
@@ -1044,8 +1072,15 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
   }
   balanceTardesForGroup(piscinaGroup, piscinaCfg);
 
+  const isPiscinaShiftCheck = (sh: ShiftType) => {
+    const n = normPlannerText(sh.name || '');
+    return sh.id.startsWith('turno_piscina_') || sh.id === 'turno_m6' || n.includes('piscina') || sh.code === 'M6';
+  };
   for (let d = 0; d < 7; d++) {
     workShifts.forEach(sh => {
+      const poolSh = isPiscinaShiftCheck(sh);
+      if (targetGroup === 'sstt' && poolSh) return;
+      if (targetGroup === 'piscina' && !poolSh) return;
       if (ssttHandledBySatFri && (sh.id === ssttMorningShift?.id || sh.id === ssttAfternoonShift?.id)) return;
       const count = assignments.filter(a => a.dayIndex === d && a.shiftTypeId === sh.id).length;
       if (count < Number(sh.minStaff || 0)) {

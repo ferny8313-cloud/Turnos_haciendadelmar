@@ -72,6 +72,7 @@ import {
   ClearModalState,
   MemberModalState,
   MonthPickerState,
+  PlanTargetGroup,
   RotationOptions,
   ScheduleEntry,
   ScheduleScope,
@@ -101,6 +102,7 @@ import {
   getMondayIso,
   getWeeksInMonth,
   isAbsenceShift,
+  isPiscineroMember,
   isTardeShiftMissingNight,
   ledgerIdFromYearMember,
   MONTH_KEYS,
@@ -402,7 +404,9 @@ function TurnosProApp() {
   const [cellPicker, setCellPicker] = useState<CellPickerState | null>(null);
   const [monthPicker, setMonthPicker] = useState<MonthPickerState | null>(null);
   const [aiWeeksModalTeamId, setAiWeeksModalTeamId] = useState<string | null>(null);
+  const [aiWeeksModalTargetGroup, setAiWeeksModalTargetGroup] = useState<PlanTargetGroup>('all');
   const [monthPlanModalTeamId, setMonthPlanModalTeamId] = useState<string | null>(null);
+  const [monthPlanModalInitialGroup, setMonthPlanModalInitialGroup] = useState<PlanTargetGroup | undefined>(undefined);
   const [statsModal, setStatsModal] = useState<StatsModalState | null>(null);
   const [allStatsEntries, setAllStatsEntries] = useState<ScheduleEntry[]>([]);
   const [clearModal, setClearModal] = useState<ClearModalState | null>(null);
@@ -2281,16 +2285,23 @@ function TurnosProApp() {
   const handleGenerateSchedule = async (
     teamId: string,
     totalWeeks: number,
-    useLocalRulesOnly: boolean
+    useLocalRulesOnly: boolean,
+    targetGroup: PlanTargetGroup = 'all'
   ) => {
     if (!user) return;
     const ws = workspaces[teamId];
     const ai = getAiState(teamId);
     if (!ws) return;
 
+    const groupShortLabel =
+      targetGroup === 'sstt' ? 'solo SSTT' : targetGroup === 'piscina' ? 'solo Piscineros' : 'SSTT + Piscineros';
+
     updateAiState(teamId, {
       loadingMode: 'generate',
-      generateProgress: totalWeeks > 1 ? `Generando semana 1 de ${totalWeeks}...` : 'Generando cuadrante...',
+      generateProgress:
+        totalWeeks > 1
+          ? `Generando semana 1 de ${totalWeeks} (${groupShortLabel})...`
+          : `Generando cuadrante (${groupShortLabel})...`,
       errorMsg: null,
       warnings: [],
       multiWeekResultMsg: null,
@@ -2316,7 +2327,16 @@ function TurnosProApp() {
           });
         }
 
-        const weekLockedAbsences = buildWeekLockedAbsencesFromPlans(ws, targetStart);
+        const memberMatchesGroup = (mId: string) => {
+          if (targetGroup === 'all') return true;
+          const mem = ws.teamMembers.find(m => m.id === mId);
+          if (!mem) return false;
+          return targetGroup === 'piscina' ? isPiscineroMember(mem) : !isPiscineroMember(mem);
+        };
+
+        const weekLockedAbsences = buildWeekLockedAbsencesFromPlans(ws, targetStart).filter(la =>
+          memberMatchesGroup(la.memberId)
+        );
         totalAnnualVacDaysUsed += weekLockedAbsences.length;
 
         const vacSummaryByMember = new Map<string, string[]>();
@@ -2351,6 +2371,7 @@ function TurnosProApp() {
             lockedAbsences: weekLockedAbsences,
             rotationStep: wIdx,
             totalWeeksToGenerate: totalWeeks,
+            targetGroup,
           },
           useLocalRulesOnly
         )) as {
@@ -2365,7 +2386,9 @@ function TurnosProApp() {
           }>;
         };
 
-        const rawAssignments = Array.isArray(data.assignments) ? data.assignments : [];
+        const rawAssignments = (Array.isArray(data.assignments) ? data.assignments : []).filter(a =>
+          memberMatchesGroup(a.memberId)
+        );
         const lockedByCell = new Map<string, LockedAbsenceInput>();
         weekLockedAbsences.forEach(la => lockedByCell.set(`${la.memberId}::${la.dayIndex}`, la));
 
@@ -2386,10 +2409,19 @@ function TurnosProApp() {
           });
         }
 
+        let finalWeekAssignmentsForHistory: Array<{
+          dayIndex: number;
+          shiftTypeId: string;
+          memberId: string;
+          memberName: string;
+        }> = assignments;
+
         if (user.isLocalDemo) {
           const store = localStoreRef.current;
           if (!store.entriesByTeamWeek[teamId]) store.entriesByTeamWeek[teamId] = {};
-          store.entriesByTeamWeek[teamId][targetWeekId] = assignments.map(a => ({
+          const existingLocal = store.entriesByTeamWeek[teamId][targetWeekId] || [];
+          const preservedOtherGroup = existingLocal.filter(e => !memberMatchesGroup(e.memberId));
+          const newGroupEntries: ScheduleEntry[] = assignments.map(a => ({
             id: sanitizeId(`${a.memberId}__d${a.dayIndex}__${a.shiftTypeId}`),
             ownerId: user.uid,
             weekId: targetWeekId,
@@ -2399,6 +2431,9 @@ function TurnosProApp() {
             memberName: clampStr(a.memberName, 80),
             note: clampStr(a.note || '', 300),
           }));
+          const mergedLocal = [...preservedOtherGroup, ...newGroupEntries];
+          store.entriesByTeamWeek[teamId][targetWeekId] = mergedLocal;
+          finalWeekAssignmentsForHistory = mergedLocal;
           await ensureScheduleDoc(teamId, targetStart, targetLabel, {
             instructions: ai.instructions,
             summary: data.summary || '',
@@ -2413,8 +2448,16 @@ function TurnosProApp() {
             const existingSnap = await getDocs(
               query(entriesCol(user.uid, teamId, targetWeekId), where('ownerId', '==', user.uid), limit(500))
             );
+            const preservedOtherGroup: ScheduleEntry[] = [];
             const batch = writeBatch(db);
-            existingSnap.docs.forEach(d => batch.delete(d.ref));
+            existingSnap.docs.forEach(d => {
+              const rowData = d.data() as Omit<ScheduleEntry, 'id'>;
+              if (memberMatchesGroup(rowData.memberId)) {
+                batch.delete(d.ref);
+              } else {
+                preservedOtherGroup.push({ id: d.id, ...rowData });
+              }
+            });
             assignments.forEach(a => {
               const eId = sanitizeId(`${a.memberId}__d${a.dayIndex}__${a.shiftTypeId}`);
               batch.set(entryDoc(user.uid, teamId, targetWeekId, eId), {
@@ -2429,6 +2472,8 @@ function TurnosProApp() {
               });
             });
             await batch.commit();
+            setEntriesMutationTick(t => t + 1);
+            finalWeekAssignmentsForHistory = [...preservedOtherGroup, ...assignments];
           } catch (err) {
             handleFirestoreError(err, OperationType.WRITE, colPath);
           }
@@ -2440,7 +2485,7 @@ function TurnosProApp() {
             weekStart: targetStart,
             label: targetLabel,
             instructions: effectiveInstructions,
-            entries: assignments.map(a => {
+            entries: finalWeekAssignmentsForHistory.map(a => {
               const sh = ws.shiftTypes.find(s => s.id === a.shiftTypeId);
               return {
                 dayIndex: a.dayIndex,
@@ -2460,6 +2505,12 @@ function TurnosProApp() {
           ? ` Se han respetado ${totalAnnualVacDaysUsed} día(s) de vacaciones/ausencias del plan anual.`
           : '';
 
+      const scopeDesc =
+        targetGroup === 'sstt'
+          ? ' · Solo SSTT (Piscineros intactos)'
+          : targetGroup === 'piscina'
+          ? ' · Solo Piscineros (SSTT intacto)'
+          : '';
       updateAiState(teamId, {
         loadingMode: null,
         generateProgress: null,
@@ -2467,11 +2518,9 @@ function TurnosProApp() {
         multiWeekResultMsg:
           totalWeeks > 1
             ? `Cuadrante generado correctamente para ${totalWeeks} semanas consecutivas (${
-                useLocalRulesOnly ? 'reglas locales' : 'IA'
-              }).${vacSuffix}`
-            : totalAnnualVacDaysUsed > 0
-            ? `Cuadrante generado respetando ${totalAnnualVacDaysUsed} día(s) de vacaciones/ausencias del plan anual.`
-            : null,
+                useLocalRulesOnly ? 'pauta exacta' : 'IA'
+              }${scopeDesc}).${vacSuffix}`
+            : `Cuadrante semanal generado (${useLocalRulesOnly ? 'pauta exacta' : 'IA'}${scopeDesc}).${vacSuffix}`,
       });
     } catch (err) {
       updateAiState(teamId, {
@@ -2542,6 +2591,8 @@ function TurnosProApp() {
           shiftCode: string;
           shiftName: string;
           days: number[];
+          fromGrid: boolean;
+          fromPlan: boolean;
         }
       >();
 
@@ -2565,9 +2616,13 @@ function TurnosProApp() {
               shiftCode: sh.code,
               shiftName: sh.name,
               days: [],
+              fromGrid: false,
+              fromPlan: false,
             });
           }
-          grouped.get(key)!.days.push(dayNum);
+          const g = grouped.get(key)!;
+          g.days.push(dayNum);
+          g.fromGrid = true;
         });
 
         const inSet = new Set(r.dates.filter(d => d.inMonth).map(d => d.dayIndex));
@@ -2586,9 +2641,13 @@ function TurnosProApp() {
               shiftCode: la.shiftCode,
               shiftName: la.shiftName,
               days: [],
+              fromGrid: false,
+              fromPlan: false,
             });
           }
-          grouped.get(key)!.days.push(dayNum);
+          const g = grouped.get(key)!;
+          g.days.push(dayNum);
+          g.fromPlan = true;
         });
       });
 
@@ -2602,6 +2661,7 @@ function TurnosProApp() {
           shiftName: g.shiftName,
           daysText: formatDayNumbersCompact(g.days),
           daysCount: Array.from(new Set(g.days)).length,
+          source: g.fromGrid && g.fromPlan ? 'ambos' : g.fromPlan ? 'plan' : 'cuadrante',
         }));
 
       return { detectedSummary, existingByWeek };
@@ -2673,10 +2733,12 @@ function TurnosProApp() {
       targetYear: number;
       targetMonth0: number;
       mode: 'ai' | 'local' | 'copy_prev';
+      targetGroup: PlanTargetGroup;
       instructions: string;
       rotationOptionsPatch?: Partial<RotationOptions>;
       onlyEmptyDays: boolean;
       addedAbsenceRanges: MonthAbsenceRangeInput[];
+      excludedAbsenceKeys?: string[];
       existingByWeek: Record<string, ScheduleEntry[]>;
       onProgress: (msg: string) => void;
     }
@@ -2693,18 +2755,31 @@ function TurnosProApp() {
       targetYear,
       targetMonth0,
       mode,
+      targetGroup,
       instructions,
       rotationOptionsPatch,
       onlyEmptyDays,
       addedAbsenceRanges,
+      excludedAbsenceKeys = [],
       existingByWeek,
       onProgress,
     } = params;
+    const excludedAbsSet = new Set(excludedAbsenceKeys);
 
     const targetLabel = `${FULL_MONTHS[targetMonth0]} ${targetYear}`;
     const targetRows = getWeeksInMonth(targetYear, targetMonth0);
     const sortedMembers = sortTeamMembers(ws.teamMembers);
-    const activeMembers = sortedMembers.filter(m => m.active);
+    const memberInTargetGroup = (mId: string) => {
+      if (targetGroup === 'all') return true;
+      const mem = sortedMembers.find(m => m.id === mId);
+      if (!mem) return false;
+      return targetGroup === 'piscina' ? isPiscineroMember(mem) : !isPiscineroMember(mem);
+    };
+    const isPoolShiftLocal = (sh: ShiftType) => {
+      const n = String(sh.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      return sh.id.startsWith('turno_piscina_') || sh.id === 'turno_m6' || n.includes('piscina') || sh.code === 'M6';
+    };
+    const activeMembers = sortedMembers.filter(m => m.active && memberInTargetGroup(m.id));
     const shiftMap = new Map(ws.shiftTypes.map(s => [s.id, s]));
     const workShifts = ws.shiftTypes.filter(s => s.active && !isAbsenceShift(s));
     const memberById = new Map(sortedMembers.map(m => [m.id, m]));
@@ -2737,11 +2812,12 @@ function TurnosProApp() {
       const map = new Map<string, LockedAbsenceInput>();
       const inSet = inMonthDaysByWeekId.get(r.weekId) || new Set<number>();
       (existingByWeek[r.weekId] || []).forEach(e => {
-        if (!inSet.has(e.dayIndex)) return;
+        if (!inSet.has(e.dayIndex) || !memberInTargetGroup(e.memberId)) return;
         const sh = shiftMap.get(e.shiftTypeId);
         if (!sh || !isAbsenceShift(sh)) return;
         const upper = String(sh.code || '').trim().toUpperCase();
         if (sh.id === 'estado_libre' || upper === 'D' || upper === 'L') return;
+        if (excludedAbsSet.has(`${e.memberId}::${sh.id}`)) return;
         const mem = memberById.get(e.memberId);
         map.set(`${e.memberId}::${e.dayIndex}`, {
           memberId: e.memberId,
@@ -2752,7 +2828,9 @@ function TurnosProApp() {
           shiftName: sh.name,
         });
       });
-      const annualPlanLocked = buildWeekLockedAbsencesFromPlans(ws, r.weekStart, inSet);
+      const annualPlanLocked = buildWeekLockedAbsencesFromPlans(ws, r.weekStart, inSet).filter(
+        la => memberInTargetGroup(la.memberId) && !excludedAbsSet.has(`${la.memberId}::${la.shiftTypeId}`)
+      );
       annualPlanLocked.forEach(la => {
         const cellKey = `${la.memberId}::${la.dayIndex}`;
         if (!map.has(cellKey)) {
@@ -2872,15 +2950,18 @@ function TurnosProApp() {
         const inSet = inMonthDaysByWeekId.get(row.weekId) || new Set<number>();
         const existingList = existingByWeek[row.weekId] || [];
         const preservedOutOfMonth = existingList.filter(e => !inSet.has(e.dayIndex));
+        const preservedOtherGroupInMonth = existingList.filter(
+          e => inSet.has(e.dayIndex) && !memberInTargetGroup(e.memberId)
+        );
         const existingInMonthByCell = new Map<string, ScheduleEntry>();
         existingList.forEach(e => {
-          if (inSet.has(e.dayIndex)) {
+          if (inSet.has(e.dayIndex) && memberInTargetGroup(e.memberId)) {
             existingInMonthByCell.set(`${e.memberId}::${e.dayIndex}`, e);
           }
         });
         const weekLocked = lockedAbsByWeek.get(row.weekId) || new Map<string, LockedAbsenceInput>();
 
-        const newInMonth: ScheduleEntry[] = [];
+        const newInMonth: ScheduleEntry[] = [...preservedOtherGroupInMonth];
         row.dates.forEach(d => {
           if (!d.inMonth) return;
           const occ = targetOcc[d.dayIndex]++;
@@ -2934,6 +3015,9 @@ function TurnosProApp() {
             return Boolean(sh && isAbsenceShift(sh) && sh.id !== 'estado_libre' && upper !== 'D' && upper !== 'L');
           }).length;
           workShifts.forEach(sh => {
+            const pSh = isPoolShiftLocal(sh);
+            if (targetGroup === 'sstt' && pSh) return;
+            if (targetGroup === 'piscina' && !pSh) return;
             if (Number(sh.minStaff || 0) <= 0) return;
             const cnt = newInMonth.filter(e => e.dayIndex === d.dayIndex && e.shiftTypeId === sh.id).length;
             if (cnt < Number(sh.minStaff || 0)) {
@@ -2998,6 +3082,7 @@ function TurnosProApp() {
           lockedAbsences: weekLockedList,
           rotationStep: wIdx,
           totalWeeksToGenerate: targetRows.length,
+          targetGroup,
         },
         useLocalOnly
       )) as {
@@ -3017,16 +3102,23 @@ function TurnosProApp() {
       const existingList = existingByWeek[row.weekId] || [];
       const preservedOutOfMonth = existingList.filter(e => !inSet.has(e.dayIndex));
       const existingInMonthByCell = new Map<string, ScheduleEntry>();
+      const preservedOtherGroupInMonth: ScheduleEntry[] = [];
       existingList.forEach(e => {
-        if (inSet.has(e.dayIndex)) {
+        if (!inSet.has(e.dayIndex)) return;
+        if (memberInTargetGroup(e.memberId)) {
           existingInMonthByCell.set(`${e.memberId}::${e.dayIndex}`, e);
+        } else {
+          preservedOtherGroupInMonth.push(e);
         }
       });
 
       const mergedByCell = new Map<string, ScheduleEntry>();
+      preservedOtherGroupInMonth.forEach(e => {
+        mergedByCell.set(`${e.memberId}::${e.dayIndex}`, e);
+      });
 
       rawAssignments.forEach(a => {
-        if (!inSet.has(a.dayIndex)) return;
+        if (!inSet.has(a.dayIndex) || !memberInTargetGroup(a.memberId)) return;
         const cellKey = `${a.memberId}::${a.dayIndex}`;
         mergedByCell.set(cellKey, {
           id: sanitizeId(`${a.memberId}__d${a.dayIndex}__${a.shiftTypeId}`),
@@ -3077,6 +3169,9 @@ function TurnosProApp() {
             return Boolean(sh && isAbsenceShift(sh) && sh.id !== 'estado_libre' && upper !== 'D' && upper !== 'L');
           }).length;
           workShifts.forEach(sh => {
+            const pSh = isPoolShiftLocal(sh);
+            if (targetGroup === 'sstt' && pSh) return;
+            if (targetGroup === 'piscina' && !pSh) return;
             if (Number(sh.minStaff || 0) <= 0) return;
             const cnt = newInMonth.filter(e => e.dayIndex === d.dayIndex && e.shiftTypeId === sh.id).length;
             if (cnt < Number(sh.minStaff || 0)) {
@@ -3122,11 +3217,18 @@ function TurnosProApp() {
       syncLocalDemoToReact(weekIdFromMonday(targetRows[0].weekStart), targetRows);
     }
 
+    const groupDesc =
+      targetGroup === 'sstt'
+        ? ' · Solo SSTT (Piscineros sin cambios)'
+        : targetGroup === 'piscina'
+        ? ' · Solo Piscineros (SSTT sin cambios)'
+        : '';
+
     return {
       targetLabel,
       summary: `Se han generado las ${targetRows.length} semanas de ${targetLabel} (${
-        useLocalOnly ? 'reglas locales automáticas' : 'IA con reglas y contexto'
-      }), encadenando rotaciones y descansos semana a semana.`,
+        useLocalOnly ? 'pauta exacta automática' : 'IA con reglas y contexto'
+      }${groupDesc}), encadenando rotaciones y descansos semana a semana.`,
       vacationReport,
       warnings: allWarnings.slice(0, 20),
     };
@@ -3413,8 +3515,15 @@ function TurnosProApp() {
                   }
                   onAskCriteria={() => handleAskCriteria(team.id)}
                   onSendChat={() => handleSendChat(team.id)}
-                  onOpenWeeksModal={() => setAiWeeksModalTeamId(team.id)}
-                  onGenerateLocalRules={() => handleGenerateSchedule(team.id, 1, true)}
+                  onOpenWeeksModal={tg => {
+                    setAiWeeksModalTargetGroup(tg);
+                    setAiWeeksModalTeamId(team.id);
+                  }}
+                  onGenerateLocalRules={tg => handleGenerateSchedule(team.id, 1, true, tg)}
+                  onOpenPlanMonth={initialGroup => {
+                    setMonthPlanModalInitialGroup(initialGroup);
+                    setMonthPlanModalTeamId(team.id);
+                  }}
                 />
               );
             })}
@@ -3617,12 +3726,14 @@ function TurnosProApp() {
           team={teams.find(t => t.id === aiWeeksModalTeamId) || teams[0]}
           weekStart={weekStart}
           selectedCount={getAiState(aiWeeksModalTeamId).selectedWeekCount || 1}
+          targetGroup={aiWeeksModalTargetGroup}
           onSelectCount={n => updateAiState(aiWeeksModalTeamId, { selectedWeekCount: n })}
           onConfirm={() => {
             const targetId = aiWeeksModalTeamId;
+            const tg = aiWeeksModalTargetGroup;
             const count = getAiState(targetId).selectedWeekCount || 1;
             setAiWeeksModalTeamId(null);
-            handleGenerateSchedule(targetId, count, false);
+            handleGenerateSchedule(targetId, count, false, tg);
           }}
           onClose={() => setAiWeeksModalTeamId(null)}
         />
@@ -3635,6 +3746,7 @@ function TurnosProApp() {
           currentMonthCursor={monthCursor}
           initialInstructions={getAiState(monthPlanModalTeamId).instructions || ''}
           initialRotationOptions={getAiState(monthPlanModalTeamId).rotationOptions}
+          initialTargetGroup={monthPlanModalInitialGroup}
           onSaveRotationOptions={rotPatch =>
             updateAiState(monthPlanModalTeamId, {
               rotationOptions: {
@@ -3645,7 +3757,10 @@ function TurnosProApp() {
           }
           onInspectMonth={handleInspectModalMonth}
           onExecutePlan={params => executePlanMonth(monthPlanModalTeamId, params)}
-          onClose={() => setMonthPlanModalTeamId(null)}
+          onClose={() => {
+            setMonthPlanModalTeamId(null);
+            setMonthPlanModalInitialGroup(undefined);
+          }}
         />
       )}
 

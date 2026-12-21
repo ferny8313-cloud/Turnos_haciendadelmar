@@ -1,6 +1,7 @@
-import React from 'react';
-import { AiTeamState, RotationMode, RotationOptions, Team, TeamMember, WeeklySchedule } from '../types';
-import { DEFAULT_ROTATION_OPTIONS } from '../utils/dateAndShift';
+import React, { useState } from 'react';
+import { AiTeamState, PlanTargetGroup, RotationMode, RotationOptions, Team, TeamMember, WeeklySchedule } from '../types';
+import { DEFAULT_ROTATION_OPTIONS, isPiscineroMember, resolveGroupRules } from '../utils/dateAndShift';
+import { SsttRotationPreview } from './SsttRotationPreview';
 
 interface AiAssistantPanelProps {
   team: Team;
@@ -14,8 +15,9 @@ interface AiAssistantPanelProps {
   onUpdateRotation: (patch: Partial<RotationOptions>) => void;
   onAskCriteria: () => void;
   onSendChat: () => void;
-  onOpenWeeksModal: () => void;
-  onGenerateLocalRules: () => void;
+  onOpenWeeksModal: (targetGroup: PlanTargetGroup) => void;
+  onGenerateLocalRules: (targetGroup: PlanTargetGroup) => void;
+  onOpenPlanMonth?: (initialGroup?: PlanTargetGroup) => void;
   weekVacationNotes?: string[];
   hasAnnualVacationPlanForYear?: boolean;
   onGoToVacationsTab?: () => void;
@@ -42,11 +44,18 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   onSendChat,
   onOpenWeeksModal,
   onGenerateLocalRules,
+  onOpenPlanMonth,
   weekVacationNotes = [],
   hasAnnualVacationPlanForYear = false,
   onGoToVacationsTab,
 }) => {
   const rotOpts = aiState.rotationOptions || DEFAULT_ROTATION_OPTIONS;
+  const ssttRuleProfile = resolveGroupRules(rotOpts, 'sstt');
+  const ssttMembersCount = activeMembers.filter(m => !isPiscineroMember(m)).length;
+  const piscinaMembersCount = activeMembers.filter(m => isPiscineroMember(m)).length;
+  const hasBothGroups = ssttMembersCount > 0 && piscinaMembersCount > 0;
+  const [targetGroup, setTargetGroup] = useState<PlanTargetGroup>(hasBothGroups ? 'sstt' : 'all');
+  const effectiveTarget: PlanTargetGroup = hasBothGroups ? targetGroup : 'all';
   const exemptSet = new Set(rotOpts.excludeFromTardesMemberIds || []);
 
   const toggleExempt = (memberId: string) => {
@@ -404,28 +413,87 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          {hasBothGroups && (
+            <div className="rounded-xl border border-[#d8e1de] bg-[#f6f8f7] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-slate-800">
+                  ¿A qué colectivo quieres generar esta semana?
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  El otro colectivo no se toca
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { id: 'sstt' as const, label: `Solo SSTT (${ssttMembersCount})`, sub: 'No toca Piscineros' },
+                  { id: 'piscina' as const, label: `Solo Piscineros (${piscinaMembersCount})`, sub: 'No toca SSTT' },
+                  { id: 'all' as const, label: `Ambos (${activeMembers.length})`, sub: 'Reglas separadas' },
+                ].map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTargetGroup(opt.id)}
+                    className={`rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                      effectiveTarget === opt.id
+                        ? opt.id === 'piscina'
+                          ? 'border-[#0e7490] bg-cyan-50 text-[#0e7490] ring-2 ring-[#0e7490]/20'
+                          : 'border-[#006356] bg-[#edf3f1] text-[#004d43] ring-2 ring-[#006356]/20'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold leading-tight">{opt.label}</div>
+                    <div className="text-[10px] opacity-80">{opt.sub}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(effectiveTarget === 'sstt' || effectiveTarget === 'all') &&
+            ssttRuleProfile.rotationMode === 'sstt_sat_fri_1t' && (
+              <SsttRotationPreview compact />
+            )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <span className="text-xs text-slate-500">
-              Al generar podrás elegir 1, 2, 3 o 4 semanas seguidas aplicando rotaciones y equilibrio de tardes.
+              {effectiveTarget === 'sstt'
+                ? 'Genera solo SSTT con tu plantilla Sáb–Vie (1 Tarde/día · Finde 2M+1T). Piscineros intactos.'
+                : effectiveTarget === 'piscina'
+                ? 'Genera solo Piscineros con rotación semanal independiente. SSTT intacto.'
+                : 'Aplica reglas separadas para SSTT y Piscineros.'}
             </span>
             <div className="flex flex-wrap items-center gap-2">
+              {onOpenPlanMonth && (
+                <button
+                  type="button"
+                  disabled={Boolean(aiState.loadingMode) || activeMembers.length === 0}
+                  onClick={() => onOpenPlanMonth(effectiveTarget)}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#006356]/35 bg-[#edf3f1] text-[#004d43] hover:bg-[#dfebe7] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Mes completo
+                </button>
+              )}
               <button
                 type="button"
                 disabled={Boolean(aiState.loadingMode) || activeMembers.length === 0}
-                onClick={onGenerateLocalRules}
+                onClick={() => onOpenWeeksModal(effectiveTarget)}
                 className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Organizar con reglas locales
+                Con IA (1–4 sems)
               </button>
               <button
                 type="button"
                 disabled={Boolean(aiState.loadingMode) || activeMembers.length === 0}
-                onClick={onOpenWeeksModal}
-                className="px-4 py-2 text-xs font-medium rounded-lg bg-[#006356] text-white hover:bg-[#004d43] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => onGenerateLocalRules(effectiveTarget)}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#006356] text-white hover:bg-[#004d43] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {aiState.loadingMode === 'generate'
                   ? aiState.generateProgress || 'Generando cuadrante...'
-                  : 'Organizar turnos con IA'}
+                  : effectiveTarget === 'sstt'
+                  ? 'Generar semana SSTT'
+                  : effectiveTarget === 'piscina'
+                  ? 'Generar semana Piscina'
+                  : 'Generar semana exacta'}
               </button>
             </div>
           </div>

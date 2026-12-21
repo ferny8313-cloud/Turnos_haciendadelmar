@@ -164,7 +164,7 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
             >
               Conteo por persona
             </button>
-            {scope === 'mes' && onOpenPlanMonth && (
+            {onOpenPlanMonth && (
               <button
                 type="button"
                 onClick={onOpenPlanMonth}
