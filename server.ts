@@ -64,6 +64,7 @@ function getFirebaseProjectId(): string {
 }
 
 const FIREBASE_PROJECT_ID = getFirebaseProjectId();
+const OWNER_EMAIL = 'ferny83.13@gmail.com';
 let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
 async function getGooglePublicCerts(): Promise<Record<string, string>> {
@@ -87,7 +88,9 @@ function base64UrlDecode(str: string): Buffer {
   return Buffer.from(normalized + pad, 'base64');
 }
 
-async function verifyFirebaseIdToken(authHeader: string | undefined): Promise<{ uid: string } | null> {
+async function verifyFirebaseIdToken(
+  authHeader: string | undefined
+): Promise<{ uid: string; email: string; isOwner: boolean } | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   if (!FIREBASE_PROJECT_ID) return null;
   const token = authHeader.slice(7).trim();
@@ -116,6 +119,8 @@ async function verifyFirebaseIdToken(authHeader: string | undefined): Promise<{ 
       sub?: string;
       exp?: number;
       iat?: number;
+      email?: string;
+      email_verified?: boolean;
     };
     const nowSec = Math.floor(Date.now() / 1000);
     if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
@@ -124,7 +129,9 @@ async function verifyFirebaseIdToken(authHeader: string | undefined): Promise<{ 
     if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
     if (typeof payload.iat !== 'number' || payload.iat > nowSec + 60) return null;
 
-    return { uid: payload.sub };
+    const emailLower = String(payload.email || '').trim().toLowerCase();
+    const isOwner = payload.email_verified === true && emailLower === OWNER_EMAIL;
+    return { uid: payload.sub, email: emailLower, isOwner };
   } catch {
     return null;
   }
@@ -172,7 +179,12 @@ async function startServer() {
       const verified = await verifyFirebaseIdToken(req.headers.authorization);
       if (!verified) {
         return res.status(401).json({
-          error: 'Debes iniciar sesión con Google para utilizar el asistente IA del servidor.',
+          error: 'Debes iniciar sesión con la cuenta responsable autorizada para utilizar el asistente IA.',
+        });
+      }
+      if (!verified.isOwner) {
+        return res.status(403).json({
+          error: 'Acceso restringido. Solo el responsable autorizado puede generar cuadrantes con IA.',
         });
       }
 

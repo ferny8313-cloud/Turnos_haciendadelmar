@@ -50,7 +50,6 @@ import { VacationsTab } from './components/VacationsTab';
 import { ViewerAccessModal } from './components/ViewerAccessModal';
 import { WeeklyGrid } from './components/WeeklyGrid';
 import {
-  activeFirebaseConfig,
   auth,
   db,
   entriesCol,
@@ -138,10 +137,11 @@ import {
 } from './utils/viewerAccess';
 import {
   buildPublicTechSnapshots,
-  clearPublicTechTokenFromUrl,
   generatePublicTechToken,
   getPublicTechTokenFromUrl,
 } from './utils/publicTechLinks';
+
+const OWNER_EMAIL = 'ferny83.13@gmail.com';
 
 function buildWeekLockedAbsencesFromPlans(
   ws: TeamWorkspace,
@@ -442,7 +442,7 @@ function TurnosProApp() {
   const [loadingYearEntries, setLoadingYearEntries] = useState(false);
   const [entriesMutationTick, setEntriesMutationTick] = useState(0);
 
-  const [publicTechToken, setPublicTechToken] = useState<string | null>(() =>
+  const [publicTechToken] = useState<string | null>(() =>
     getPublicTechTokenFromUrl()
   );
   const [authorizedViewers, setAuthorizedViewers] = useState<AuthorizedViewer[]>([]);
@@ -476,19 +476,27 @@ function TurnosProApp() {
   const publicTechLinksRef = useRef<PublicTechLink[]>([]);
   publicTechLinksRef.current = publicTechLinks;
 
+  const isAppOwner = Boolean(
+    user && !user.isLocalDemo && normalizeViewerEmail(user.email || '') === OWNER_EMAIL
+  );
+
   const activeViewerGrant = useMemo(() => {
     if (!user || user.isLocalDemo || !selectedViewerOwnerId) return null;
     return sharedWorkspaces.find(w => w.ownerId === selectedViewerOwnerId && w.active) || null;
   }, [user, selectedViewerOwnerId, sharedWorkspaces]);
 
-  const isReadOnly = Boolean(activeViewerGrant);
+  const isReadOnly = Boolean(activeViewerGrant) || (Boolean(user) && !isAppOwner);
   const isTechnicianOnly =
-    isReadOnly && activeViewerGrant?.accessScope === 'cuadrante_only';
+    Boolean(activeViewerGrant) && activeViewerGrant?.accessScope === 'cuadrante_only';
   const linkedMemberId = isTechnicianOnly ? activeViewerGrant?.linkedMemberId || '' : '';
-  const workspaceOwnerUid = activeViewerGrant ? activeViewerGrant.ownerId : user?.uid || '';
+  const workspaceOwnerUid = activeViewerGrant
+    ? activeViewerGrant.ownerId
+    : isAppOwner
+    ? user?.uid || ''
+    : '';
   const canViewEmployeeNumbers = isReadOnly
     ? !isTechnicianOnly && Boolean(activeViewerGrant?.canViewEmployeeNumbers)
-    : true;
+    : isAppOwner;
 
   useEffect(() => {
     if (isTechnicianOnly) {
@@ -641,16 +649,10 @@ function TurnosProApp() {
   useEffect(() => {
     if (publicTechToken) return;
     testConnection();
-    const isDemoActive = sessionStorage.getItem('turnospro_demo_session') === '1';
-    if (isDemoActive) {
-      setUser({
-        uid: 'local_demo',
-        email: null,
-        displayName: 'Modo local',
-        isLocalDemo: true,
-      });
-      setAuthReady(true);
-      return;
+    try {
+      sessionStorage.removeItem('turnospro_demo_session');
+    } catch {
+      // ignore storage errors
     }
 
     const hadPendingRedirect = sessionStorage.getItem('turnospro_pending_redirect') === '1';
@@ -720,7 +722,9 @@ function TurnosProApp() {
       return;
     }
 
+    setInvitesLoaded(false);
     const emailLower = normalizeViewerEmail(user.email);
+    const isOwnerAccount = emailLower === OWNER_EMAIL;
     const unsub = onSnapshot(
       query(collection(db, 'viewerInvites'), where('viewerEmail', '==', emailLower), limit(50)),
       snap => {
@@ -735,7 +739,10 @@ function TurnosProApp() {
         setSelectedViewerOwnerId(prev => {
           if (prev && !activeInvites.some(inv => inv.ownerId === prev)) {
             setWorkspaceError('Tu acceso de solo lectura fue pausado o revocado por el propietario.');
-            return null;
+            return isOwnerAccount ? null : activeInvites[0]?.ownerId || null;
+          }
+          if (!isOwnerAccount && !prev && activeInvites.length > 0) {
+            return activeInvites[0].ownerId;
           }
           return prev;
         });
@@ -750,7 +757,7 @@ function TurnosProApp() {
   }, [authReady, user]);
 
   useEffect(() => {
-    if (!authReady || !user || user.isLocalDemo || isReadOnly) {
+    if (!authReady || !user || user.isLocalDemo || !isAppOwner || isReadOnly) {
       setAuthorizedViewers([]);
       return;
     }
@@ -772,10 +779,10 @@ function TurnosProApp() {
       }
     );
     return () => unsub();
-  }, [authReady, user, isReadOnly]);
+  }, [authReady, user, isAppOwner, isReadOnly]);
 
   useEffect(() => {
-    if (!authReady || !user || user.isLocalDemo || isReadOnly) {
+    if (!authReady || !user || user.isLocalDemo || !isAppOwner || isReadOnly) {
       setPublicTechLinks([]);
       return;
     }
@@ -796,10 +803,11 @@ function TurnosProApp() {
       }
     );
     return () => unsub();
-  }, [authReady, user, isReadOnly]);
+  }, [authReady, user, isAppOwner, isReadOnly]);
 
   useEffect(() => {
     if (!authReady || !user || user.isLocalDemo || !invitesLoaded || !workspaceOwnerUid) return;
+    if (!isAppOwner && !activeViewerGrant) return;
     let cancelled = false;
     const uid = workspaceOwnerUid;
 
@@ -810,7 +818,7 @@ function TurnosProApp() {
     setPrivateEmpNumbersByTeam({});
 
     const initUserWorkspace = async () => {
-      if (isReadOnly) return;
+      if (isReadOnly || !isAppOwner) return;
       const userDocPath = `users/${uid}`;
       try {
         await setDoc(
@@ -926,7 +934,7 @@ function TurnosProApp() {
       cancelled = true;
       unsubTeams();
     };
-  }, [authReady, user, invitesLoaded, workspaceOwnerUid, isReadOnly]);
+  }, [authReady, user, invitesLoaded, workspaceOwnerUid, isReadOnly, isAppOwner, activeViewerGrant]);
 
   useEffect(() => {
     if (teams.length > 0 && !teams.some(t => t.id === activeTeamId)) {
@@ -3791,19 +3799,6 @@ function TurnosProApp() {
     }
   };
 
-  const enterLocalDemoMode = () => {
-    sessionStorage.setItem('turnospro_demo_session', '1');
-    setAuthError(null);
-    setWorkspaceError(null);
-    setUser({
-      uid: 'local_demo',
-      email: null,
-      displayName: 'Modo local',
-      isLocalDemo: true,
-    });
-    syncLocalDemoToReact(weekId, monthRows);
-  };
-
   const logScheduleChange = async (
     teamId: string,
     action: ScheduleChangeLog['action'],
@@ -4392,15 +4387,7 @@ function TurnosProApp() {
   const isEmbedded = typeof window !== 'undefined' && window.self !== window.top;
 
   if (publicTechToken) {
-    return (
-      <PublicTechScheduleView
-        token={publicTechToken}
-        onExitToAdmin={() => {
-          clearPublicTechTokenFromUrl();
-          setPublicTechToken(null);
-        }}
-      />
-    );
+    return <PublicTechScheduleView token={publicTechToken} />;
   }
 
   if (!authReady) {
@@ -4462,22 +4449,60 @@ function TurnosProApp() {
                   Entrar sin ventana emergente (móvil)
                 </button>
               )}
-
-              <div className="relative py-1">
-                <div className="border-t border-slate-200" />
-              </div>
-
-              <button
-                type="button"
-                onClick={enterLocalDemoMode}
-                className="w-full py-2.5 px-4 rounded-xl border border-[#d8e1de] bg-[#edf3f1] text-[#004d43] text-xs font-semibold hover:bg-[#dfebe7] cursor-pointer"
-              >
-                Probar en modo local (sin cuenta)
-              </button>
             </div>
 
-            <div className="text-[11px] text-slate-400 pt-1">
-              Sincronización activa: {activeFirebaseConfig.projectId}
+            <div className="rounded-xl bg-[#edf3f1] border border-[#006356]/20 px-3.5 py-2.5 text-[11px] text-[#004d43] leading-relaxed">
+              Acceso privado: solo pueden entrar el responsable y las cuentas autorizadas expresamente.
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAppOwner && !invitesLoaded) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f6f8f7] text-sm text-[#006356] font-medium">
+        Comprobando permisos de acceso...
+      </div>
+    );
+  }
+
+  if (!isAppOwner && sharedWorkspaces.length === 0) {
+    return (
+      <div className="min-h-screen bg-[#f6f8f7] flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white border border-[#d8e1de] rounded-2xl overflow-hidden shadow-xs">
+          <div className="bg-[#006356] border-b-2 border-[#c59316] px-6 py-4 text-white">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#f3cf6b]">
+              Hotel Hacienda del Mar · Meliá Collection
+            </div>
+            <h1 className="text-xl font-bold font-display tracking-tight mt-0.5">
+              Acceso no autorizado
+            </h1>
+          </div>
+          <div className="p-6 space-y-4 text-xs text-slate-700">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-amber-900 leading-relaxed">
+              La cuenta <strong>{user.email || 'seleccionada'}</strong> no tiene permiso para entrar en TurnosPro.
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Esta aplicación es privada. Solicita autorización al responsable para acceder con esta cuenta o cambia a una cuenta autorizada.
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={authLoading}
+                onClick={() => handleGoogleLogin(false)}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-[#006356] text-white font-semibold hover:bg-[#004d43] disabled:opacity-50 cursor-pointer"
+              >
+                Cambiar cuenta
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="py-2.5 px-4 rounded-xl border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Cerrar sesión
+              </button>
             </div>
           </div>
         </div>
@@ -4500,6 +4525,7 @@ function TurnosProApp() {
         tab={tab}
         isReadOnly={isReadOnly}
         isTechnicianOnly={isTechnicianOnly}
+        isAppOwner={isAppOwner}
         sharedWorkspaces={sharedWorkspaces}
         selectedWorkspaceOwnerId={selectedViewerOwnerId || undefined}
         onSelectWorkspaceOwner={ownerId => {
@@ -5022,7 +5048,7 @@ function TurnosProApp() {
         />
       )}
 
-      {!isReadOnly && !user.isLocalDemo && viewerAccessModalOpen && (
+      {isAppOwner && !isReadOnly && !user.isLocalDemo && viewerAccessModalOpen && (
         <ViewerAccessModal
           viewers={authorizedViewers}
           publicLinks={publicTechLinks}

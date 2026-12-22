@@ -6,6 +6,7 @@ interface TopNavProps {
   tab: AppTab;
   isReadOnly?: boolean;
   isTechnicianOnly?: boolean;
+  isAppOwner?: boolean;
   sharedWorkspaces?: ViewerInvite[];
   selectedWorkspaceOwnerId?: string;
   onSelectWorkspaceOwner?: (ownerId: string | null) => void;
@@ -31,6 +32,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   tab,
   isReadOnly = false,
   isTechnicianOnly = false,
+  isAppOwner = false,
   sharedWorkspaces = [],
   selectedWorkspaceOwnerId,
   onSelectWorkspaceOwner,
@@ -40,7 +42,10 @@ export const TopNav: React.FC<TopNavProps> = ({
   onSwitchAccount,
   onLogout,
 }) => {
-  const showSwitcher = !user.isLocalDemo && sharedWorkspaces.length > 0 && Boolean(onSelectWorkspaceOwner);
+  const showSwitcher =
+    !user.isLocalDemo &&
+    Boolean(onSelectWorkspaceOwner) &&
+    ((isAppOwner && sharedWorkspaces.length > 0) || sharedWorkspaces.length > 1);
   const visibleTabs = isTechnicianOnly ? TABS.filter(t => t.id === 'cuadrante') : TABS;
 
   return (
@@ -77,12 +82,12 @@ export const TopNav: React.FC<TopNavProps> = ({
         <div className="flex items-center gap-2 shrink-0 text-xs">
           {showSwitcher && (
             <select
-              value={selectedWorkspaceOwnerId || '__own__'}
+              value={selectedWorkspaceOwnerId || (isAppOwner ? '__own__' : sharedWorkspaces[0]?.ownerId || '')}
               onChange={e => onSelectWorkspaceOwner?.(e.target.value === '__own__' ? null : e.target.value)}
-              title="Cambiar entre tu espacio y espacios compartidos"
+              title="Cambiar entre espacios autorizados"
               className="px-2.5 py-1.5 rounded-lg border border-white/25 bg-[#004d43] text-white text-xs focus:outline-none cursor-pointer max-w-[190px]"
             >
-              <option value="__own__">Mi espacio (Editor)</option>
+              {isAppOwner && <option value="__own__">Mi espacio (Editor)</option>}
               {sharedWorkspaces.map(sw => (
                 <option key={sw.id} value={sw.ownerId}>
                   Ver: {sw.ownerDisplayName || sw.ownerEmail}

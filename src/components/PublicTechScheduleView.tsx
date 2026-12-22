@@ -17,7 +17,6 @@ import {
 
 interface PublicTechScheduleViewProps {
   token: string;
-  onExitToAdmin: () => void;
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
@@ -90,7 +89,6 @@ function getDaysInMonthKey(monthKey: string): Array<{
 
 export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
   token,
-  onExitToAdmin,
 }) => {
   const [linkMeta, setLinkMeta] = useState<PublicTechLink | null>(null);
   const [loadingMeta, setLoadingMeta] = useState(true);
@@ -266,20 +264,13 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-amber-900">
               {errorMsg || 'Enlace no disponible.'}
             </div>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={loadMeta}
                 className="px-3.5 py-2 rounded-lg bg-[#006356] text-white font-semibold hover:bg-[#004d43] cursor-pointer"
               >
                 Reintentar
-              </button>
-              <button
-                type="button"
-                onClick={onExitToAdmin}
-                className="text-slate-500 hover:text-[#006356] font-medium cursor-pointer"
-              >
-                Acceso responsable
               </button>
             </div>
           </div>
@@ -623,19 +614,11 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
         )}
       </main>
 
-      <footer className="px-4 py-4 text-center text-[11px] text-slate-400 flex flex-wrap items-center justify-center gap-3">
+      <footer className="px-4 py-4 text-center text-[11px] text-slate-400">
         <span>
           Última actualización:{' '}
           {linkMeta.updatedAt ? new Date(linkMeta.updatedAt).toLocaleString('es-ES') : '—'}
         </span>
-        <span>·</span>
-        <button
-          type="button"
-          onClick={onExitToAdmin}
-          className="hover:text-[#006356] underline underline-offset-2 cursor-pointer"
-        >
-          Acceso responsable
-        </button>
       </footer>
     </div>
   );

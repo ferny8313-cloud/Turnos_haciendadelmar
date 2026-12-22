@@ -25,8 +25,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAppOwner() {
+      return hasVerifiedEmail()
+        && request.auth.token.email.lower() == 'ferny83.13@gmail.com';
+    }
+
     function isVerifiedOwner(userId) {
-      return isOwner(userId) && request.auth.token.email_verified == true;
+      return isOwner(userId) && isAppOwner();
     }
 
     function hasVerifiedEmail() {
@@ -60,11 +65,11 @@ service cloud.firestore {
     }
 
     function canReadWorkspace(userId) {
-      return isOwner(userId) || isAuthorizedViewer(userId);
+      return isVerifiedOwner(userId) || isAuthorizedViewer(userId);
     }
 
     function canReadFullWorkspace(userId) {
-      return isOwner(userId) || isFullAuthorizedViewer(userId);
+      return isVerifiedOwner(userId) || isFullAuthorizedViewer(userId);
     }
 
     function canReadSchedule(userId, status) {
@@ -88,7 +93,7 @@ service cloud.firestore {
     }
 
     function canReadMemberPrivateInfo(userId) {
-      return isOwner(userId) || canViewerSeeEmployeeNumbers(userId);
+      return isVerifiedOwner(userId) || canViewerSeeEmployeeNumbers(userId);
     }
 
     function isTeamParentOwned(userId, teamId) {
@@ -441,11 +446,11 @@ service cloud.firestore {
 
     match /viewerInvites/{inviteId} {
       allow get: if isSignedIn() && isValidId(inviteId) && (
-        existing().ownerId == request.auth.uid ||
+        (isAppOwner() && existing().ownerId == request.auth.uid) ||
         (hasVerifiedEmail() && existing().viewerEmail == request.auth.token.email.lower())
       );
       allow list: if isSignedIn() && (
-        resource.data.ownerId == request.auth.uid ||
+        (isAppOwner() && resource.data.ownerId == request.auth.uid) ||
         (hasVerifiedEmail() && resource.data.viewerEmail == request.auth.token.email.lower())
       );
       allow create: if isVerifiedOwner(incoming().ownerId)
@@ -468,9 +473,9 @@ service cloud.firestore {
     match /publicTechLinks/{token} {
       allow get: if isValidPublicTechToken(token) && resource != null && (
         existing().active == true ||
-        (isSignedIn() && existing().ownerId == request.auth.uid)
+        (isAppOwner() && existing().ownerId == request.auth.uid)
       );
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow list: if isAppOwner() && resource.data.ownerId == request.auth.uid;
       allow create: if isVerifiedOwner(incoming().ownerId)
         && isValidPublicTechToken(token)
         && isValidPublicTechLink(incoming(), token);
@@ -490,9 +495,9 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/publicTechLinks/$(token))
           && (
             get(/databases/$(database)/documents/publicTechLinks/$(token)).data.active == true ||
-            (isSignedIn() && get(/databases/$(database)/documents/publicTechLinks/$(token)).data.ownerId == request.auth.uid)
+            (isAppOwner() && get(/databases/$(database)/documents/publicTechLinks/$(token)).data.ownerId == request.auth.uid)
           );
-        allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+        allow list: if isAppOwner() && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(incoming().ownerId)
           && isValidPublicTechToken(token)
           && isValidMonthKey(monthKey)
@@ -514,7 +519,7 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
       allow create: if isVerifiedOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId);
@@ -526,11 +531,11 @@ service cloud.firestore {
 
       match /authorizedViewers/{viewerKey} {
         allow get: if isValidId(userId) && isValidId(viewerKey) && (
-          isOwner(userId) ||
+          isVerifiedOwner(userId) ||
           (hasVerifiedEmail() && viewerKey == viewerKeyFromEmail(request.auth.token.email) && existing().viewerEmail == request.auth.token.email.lower())
         );
         allow list: if isValidId(userId) && (
-          (isOwner(userId) && resource.data.ownerId == userId) ||
+          (isVerifiedOwner(userId) && resource.data.ownerId == userId) ||
           (hasVerifiedEmail() && resource.data.ownerId == userId && resource.data.viewerEmail == request.auth.token.email.lower())
         );
         allow create: if isVerifiedOwner(userId)
