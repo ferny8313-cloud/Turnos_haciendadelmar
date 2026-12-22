@@ -12,6 +12,7 @@ import {
   DAYS,
   formatHoursLabel,
   FULL_MONTHS,
+  getShiftVisualStyle,
   parseIsoDate,
 } from '../utils/dateAndShift';
 
@@ -38,19 +39,30 @@ function getDefaultMonthKey(availableMonths: string[]): string {
   return upcoming || availableMonths[availableMonths.length - 1];
 }
 
-function getCellStyle(cell: PublicTechDayCell): { bg: string; border: string; text: string } {
-  const upper = cell.c.toUpperCase();
-  if (upper === 'D' || upper === 'DL' || upper === 'L' || upper.includes('DESC')) {
-    return { bg: '#f1f5f9', border: '#cbd5e1', text: '#475569' };
-  }
-  if (cell.a) {
-    if (upper === 'V' || upper.startsWith('VAC')) {
-      return { bg: '#fef3c7', border: '#f59e0b', text: '#92400e' };
-    }
-    return { bg: '#fee2e2', border: '#f87171', text: '#991b1b' };
-  }
+function getCellStyle(cell: PublicTechDayCell): {
+  bg: string;
+  border: string;
+  text: string;
+  subText: string;
+} {
+  const upper = String(cell.c || '').trim().toUpperCase();
   const safeHex = HEX_COLOR_RE.test(cell.col) ? cell.col : '#006356';
-  return { bg: `${safeHex}1a`, border: `${safeHex}66`, text: safeHex };
+  const normalizedCode = upper === 'DL' ? 'D' : upper;
+  const isPiscinaMorning = normalizedCode === 'M' && safeHex.toUpperCase() === '#CFFAFE';
+  const vis = getShiftVisualStyle({
+    id: isPiscinaMorning ? 'turno_piscina_m' : cell.a ? 'estado_custom' : 'turno_custom',
+    ownerId: '',
+    name: '',
+    code: normalizedCode,
+    startTime: cell.s || '00:00',
+    endTime: cell.e || '00:00',
+    color: safeHex,
+    minStaff: 0,
+    maxStaff: 1,
+    sortOrder: 0,
+    active: true,
+  });
+  return { bg: vis.bg, border: vis.border, text: vis.text, subText: vis.subText };
 }
 
 function getDaysInMonthKey(monthKey: string): Array<{
@@ -484,7 +496,10 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                             >
                               <div className="text-[11px] font-bold leading-tight">{cell.c}</div>
                               {!cell.a && (
-                                <div className="text-[9px] opacity-85 font-mono-tabular leading-tight mt-0.5 hidden sm:block">
+                                <div
+                                  className="text-[9px] font-mono-tabular leading-tight mt-0.5 hidden sm:block"
+                                  style={{ color: vis.subText }}
+                                >
                                   {cell.s}–{cell.e}
                                 </div>
                               )}
@@ -525,7 +540,10 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                               >
                                 <div className="font-bold text-xs">{u.cell.c}</div>
                                 {!u.cell.a && (
-                                  <div className="text-[10px] opacity-85 font-mono-tabular">
+                                  <div
+                                    className="text-[10px] font-mono-tabular"
+                                    style={{ color: vis.subText }}
+                                  >
                                     {u.cell.s}–{u.cell.e}
                                   </div>
                                 )}

@@ -10,6 +10,7 @@ import {
   addDays,
   applyOverrides,
   computeShiftNightHours,
+  getShiftVisualStyle,
   isAbsenceShift,
   sortTeamMembers,
 } from './dateAndShift';
@@ -139,11 +140,12 @@ export function buildPublicTechSnapshots(params: {
 
         const isAbs = isAbsenceShift(sh);
         const nightHrs = isAbs ? 0 : computeShiftNightHours(sh);
+        const visualStyle = getShiftVisualStyle(sh);
         const cell: PublicTechDayCell = {
           c: String(sh.code || '').slice(0, 10),
           s: String(sh.startTime || '00:00').slice(0, 5),
           e: String(sh.endTime || '00:00').slice(0, 5),
-          col: String(sh.color || '#006356').slice(0, 16),
+          col: String(visualStyle.bg || sh.color || '#006356').slice(0, 16),
           a: isAbs,
         };
         if (nightHrs > 0) {
