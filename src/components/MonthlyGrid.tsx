@@ -50,6 +50,7 @@ interface MonthlyGridProps {
   onOpenMemberStats: (memberId: string) => void;
   onLoadJanuary2027: () => Promise<void> | void;
   onOpenPlanMonth: () => void;
+  onOpenImportExcel: () => void;
   readOnly?: boolean;
 }
 
@@ -78,6 +79,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
   onOpenMemberStats,
   onLoadJanuary2027,
   onOpenPlanMonth,
+  onOpenImportExcel,
   readOnly = false,
 }) => {
   const [qName, setQName] = useState('');
@@ -332,6 +334,13 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                 className="px-3 py-1 rounded-lg bg-[#006356] text-white hover:bg-[#004d43] font-semibold shadow-xs cursor-pointer"
               >
                 Planificar / Copiar mes
+              </button>
+              <button
+                type="button"
+                onClick={onOpenImportExcel}
+                className="px-2.5 py-1 border border-[#006356]/40 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#dfebe7] font-semibold cursor-pointer"
+              >
+                Importar Excel
               </button>
               <button
                 type="button"

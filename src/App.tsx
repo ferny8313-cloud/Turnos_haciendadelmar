@@ -35,6 +35,7 @@ import {
 import { BackupModal, TurnosProBackupPayload } from './components/BackupModal';
 import { BalancePanelModal } from './components/BalancePanelModal';
 import { HistoryTab } from './components/HistoryTab';
+import { ImportExcelScheduleModal, ExcelScheduleImportPayload } from './components/ImportExcelScheduleModal';
 import { AccountingTab } from './components/AccountingTab';
 import { MonthlyGrid } from './components/MonthlyGrid';
 import { MyShiftsView } from './components/MyShiftsView';
@@ -454,6 +455,7 @@ function TurnosProApp() {
   const [swapModalOpen, setSwapModalOpen] = useState(false);
   const [balanceModalOpen, setBalanceModalOpen] = useState(false);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [importExcelModalTeamId, setImportExcelModalTeamId] = useState<string | null>(null);
   const [myShiftsMode, setMyShiftsMode] = useState(false);
   const [myShiftsMemberId, setMyShiftsMemberId] = useState<string>(() => {
     try {
@@ -2280,6 +2282,205 @@ function TurnosProApp() {
 
     setMonthCursor({ year: 2027, month: 0 });
     setWeekStart('2027-01-04');
+  };
+
+  const handleImportExcelSchedule = async (teamId: string, payload: ExcelScheduleImportPayload) => {
+    if (!user || !isAppOwner || isReadOnly) {
+      throw new Error('No tienes permisos para importar turnos en este espacio.');
+    }
+    const ws = workspaces[teamId];
+    if (!ws) {
+      throw new Error('No se encontró el equipo seleccionado.');
+    }
+
+    const commitOpsChunked = async (
+      ops: Array<
+        | { type: 'delete'; ref: ReturnType<typeof entryDoc> }
+        | { type: 'set'; ref: ReturnType<typeof entryDoc>; data: ScheduleEntry }
+        | { type: 'setMember'; ref: ReturnType<typeof teamSubDoc>; data: TeamMember }
+      >,
+      errorPath: string
+    ) => {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+        const chunk = ops.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach(op => {
+          if (op.type === 'delete') batch.delete(op.ref);
+          else if (op.type === 'set') batch.set(op.ref, op.data);
+          else batch.set(op.ref, op.data, { merge: true });
+        });
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, errorPath);
+          throw err;
+        }
+      }
+    };
+
+    const existingMemberById = new Map(ws.teamMembers.map(m => [m.id, m]));
+    let nextSortOrder = ws.teamMembers.reduce((max, m) => Math.max(max, Number(m.sortOrder || 0)), -1) + 1;
+    const newMemberOps: Array<{ type: 'setMember'; ref: ReturnType<typeof teamSubDoc>; data: TeamMember }> = [];
+    const createdMemberByRowIdx = new Map<number, TeamMember>();
+
+    payload.rows.forEach((row, idx) => {
+      if (row.action === 'create') {
+        const cleanName = clampStr(row.rawName.trim() || `Técnico ${idx + 1}`, 80);
+        const baseSlug = sanitizeId(`xlm_${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32)}`);
+        let newId = baseSlug || sanitizeId(`xlm_${Date.now()}_${idx}`);
+        if (existingMemberById.has(newId)) {
+          newId = sanitizeId(`${newId.slice(0, 36)}_${Date.now().toString(36).slice(-4)}_${idx}`);
+        }
+        const memberRec: TeamMember = {
+          id: newId,
+          ownerId: user.uid,
+          name: cleanName,
+          role: '',
+          allowedShiftIds: [],
+          preferredShiftIds: [],
+          unavailableDays: [],
+          maxWeeklyShifts: 5,
+          notes: '',
+          sortOrder: nextSortOrder++,
+          active: true,
+        };
+        existingMemberById.set(newId, memberRec);
+        createdMemberByRowIdx.set(idx, memberRec);
+        newMemberOps.push({
+          type: 'setMember',
+          ref: teamSubDoc(user.uid, teamId, 'teamMembers', newId),
+          data: memberRec,
+        });
+      }
+    });
+
+    if (newMemberOps.length > 0) {
+      await commitOpsChunked(newMemberOps, teamSubColPath(user.uid, teamId, 'teamMembers'));
+    }
+
+    const weekDaysMap = new Map<string, Set<number>>();
+    payload.datesIncluded.forEach(iso => {
+      const dt = parseIsoDate(iso);
+      const mon = getMondayIso(dt);
+      const dayIdx = (dt.getDay() + 6) % 7;
+      if (!weekDaysMap.has(mon)) weekDaysMap.set(mon, new Set<number>());
+      weekDaysMap.get(mon)!.add(dayIdx);
+    });
+
+    const entriesByWeekStart = new Map<string, Map<string, ScheduleEntry>>();
+    payload.rows.forEach((row, idx) => {
+      if (row.action === 'skip') return;
+      const member =
+        row.action === 'create'
+          ? createdMemberByRowIdx.get(idx)
+          : row.memberId
+            ? existingMemberById.get(row.memberId)
+            : undefined;
+      if (!member) return;
+
+      row.entries.forEach(item => {
+        const dt = parseIsoDate(item.iso);
+        const mon = getMondayIso(dt);
+        const wId = weekIdFromMonday(mon);
+        const dayIdx = (dt.getDay() + 6) % 7;
+        const cleanShiftId = sanitizeId(item.shiftTypeId);
+        const cleanMemberId = sanitizeId(member.id);
+        const entryId = sanitizeId(`xl_${cleanMemberId}_${item.iso}`);
+        if (!weekDaysMap.has(mon)) weekDaysMap.set(mon, new Set<number>());
+        weekDaysMap.get(mon)!.add(dayIdx);
+        if (!entriesByWeekStart.has(mon)) entriesByWeekStart.set(mon, new Map<string, ScheduleEntry>());
+        const key = `${cleanMemberId}__${dayIdx}`;
+        entriesByWeekStart.get(mon)!.set(key, {
+          id: entryId,
+          ownerId: user.uid,
+          weekId: wId,
+          dayIndex: dayIdx,
+          shiftTypeId: cleanShiftId,
+          memberId: cleanMemberId,
+          memberName: clampStr(member.name, 80),
+          note: '',
+        });
+      });
+    });
+
+    const sortedWeeks = Array.from(weekDaysMap.keys()).sort();
+    let totalWrittenEntries = 0;
+
+    for (const wStart of sortedWeeks) {
+      const wId = weekIdFromMonday(wStart);
+      const wLabel = formatWeekLabel(wStart);
+      const dayIndices = weekDaysMap.get(wStart)!;
+      const incomingMap = entriesByWeekStart.get(wStart) || new Map<string, ScheduleEntry>();
+      const incomingList = Array.from(incomingMap.values());
+      const incomingCellKeys = new Set(incomingMap.keys());
+
+      await ensureScheduleDoc(teamId, wStart, wLabel, {
+        summary: `Importado desde Excel: ${clampStr(payload.fileName, 100)}`,
+      });
+
+      const colPath = entriesColPath(user.uid, teamId, wId);
+      let existingSnap;
+      try {
+        existingSnap = await getDocs(
+          query(entriesCol(user.uid, teamId, wId), where('ownerId', '==', user.uid), limit(500))
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, colPath);
+        throw err;
+      }
+
+      const ops: Array<
+        | { type: 'delete'; ref: ReturnType<typeof entryDoc> }
+        | { type: 'set'; ref: ReturnType<typeof entryDoc>; data: ScheduleEntry }
+      > = [];
+
+      existingSnap.docs.forEach(d => {
+        const data = d.data() as ScheduleEntry;
+        const dIdx = Number(data.dayIndex);
+        if (payload.mode === 'replace_days') {
+          if (dayIndices.has(dIdx)) {
+            ops.push({ type: 'delete', ref: d.ref });
+          }
+        } else {
+          const cellKey = `${sanitizeId(String(data.memberId || ''))}__${dIdx}`;
+          if (incomingCellKeys.has(cellKey)) {
+            ops.push({ type: 'delete', ref: d.ref });
+          }
+        }
+      });
+
+      incomingList.forEach(entry => {
+        ops.push({
+          type: 'set',
+          ref: entryDoc(user.uid, teamId, wId, entry.id),
+          data: entry,
+        });
+      });
+
+      if (ops.length > 0) {
+        await commitOpsChunked(ops, colPath);
+      }
+      totalWrittenEntries += incomingList.length;
+    }
+
+    const monthTitle = `${FULL_MONTHS[payload.month0]} ${payload.year}`;
+    await logScheduleChange(
+      teamId,
+      'plan',
+      `Importado Excel "${clampStr(payload.fileName, 80)}": ${totalWrittenEntries} turnos en ${monthTitle}${createdMemberByRowIdx.size > 0 ? ` (+${createdMemberByRowIdx.size} personas)` : ''}`,
+      monthTitle
+    );
+
+    const firstTargetDate = [...payload.datesIncluded].sort()[0];
+    const targetWeekStart = firstTargetDate
+      ? getMondayIso(parseIsoDate(firstTargetDate))
+      : sortedWeeks[0] || getMondayIso(new Date(payload.year, payload.month0, 1));
+
+    setWorkspaceError(null);
+    setMonthCursor({ year: payload.year, month: payload.month0 });
+    setWeekStart(targetWeekStart);
+    setEntriesMutationTick(t => t + 1);
   };
 
   const deleteMember = async (teamId: string, memberId: string) => {
@@ -4771,6 +4972,7 @@ function TurnosProApp() {
                   onOpenMemberStats={mId => openStatsModal(team.id, mId, 'mes')}
                   onLoadJanuary2027={() => loadJanuary2027Preset(team.id)}
                   onOpenPlanMonth={() => setMonthPlanModalTeamId(team.id)}
+                  onOpenImportExcel={() => setImportExcelModalTeamId(team.id)}
                 />
               );
             })}
@@ -5096,6 +5298,21 @@ function TurnosProApp() {
           onClose={() => setBackupModalOpen(false)}
         />
       )}
+
+      {isAppOwner &&
+        !isReadOnly &&
+        importExcelModalTeamId &&
+        teams.some(t => t.id === importExcelModalTeamId) && (
+          <ImportExcelScheduleModal
+            team={teams.find(t => t.id === importExcelModalTeamId)!}
+            members={workspaces[importExcelModalTeamId]?.teamMembers || []}
+            shiftTypes={workspaces[importExcelModalTeamId]?.shiftTypes || []}
+            defaultYear={monthCursor.year}
+            defaultMonth0={monthCursor.month}
+            onImport={payload => handleImportExcelSchedule(importExcelModalTeamId, payload)}
+            onClose={() => setImportExcelModalTeamId(null)}
+          />
+        )}
     </div>
   );
 }
