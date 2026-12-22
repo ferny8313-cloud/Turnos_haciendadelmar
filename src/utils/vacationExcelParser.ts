@@ -485,7 +485,13 @@ export function parseVacationExcelFile(
   fallbackYear: number,
   defaultAbsenceShiftId = 'estado_vacaciones'
 ): ParsedExcelWorkbookResult {
-  const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+  if (buffer.byteLength > 15 * 1024 * 1024) {
+    throw new Error('El archivo Excel supera el límite de seguridad de 15 MB.');
+  }
+  const wb = XLSX.read(buffer, { type: 'array', cellDates: true, bookSheets: false, sheetRows: 2000 });
+  if (wb.SheetNames.length > 24) {
+    throw new Error('El archivo Excel contiene demasiadas hojas (máximo 24).');
+  }
   const sortedMembers = sortTeamMembers(teamMembers);
   const { resolve: resolveAbsence, isWorkCode } = buildAbsenceShiftResolver(shiftTypes, defaultAbsenceShiftId);
   const warnings: string[] = [];

@@ -73,10 +73,26 @@ export const BackupModal: React.FC<BackupModalProps> = ({
     setStatusMsg(null);
     setParsed(null);
     if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setErrorMsg('El archivo de copia supera el límite máximo permitido (15 MB).');
+      return;
+    }
     try {
       const text = await file.text();
-      const obj = JSON.parse(text) as TurnosProBackupPayload;
-      if (!obj || obj.app !== 'TurnosPro' || !Array.isArray(obj.teams) || !obj.dataByTeam) {
+      const obj = JSON.parse(text, (key, value) => {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') return undefined;
+        return value;
+      }) as TurnosProBackupPayload;
+      if (
+        !obj ||
+        typeof obj !== 'object' ||
+        obj.app !== 'TurnosPro' ||
+        !Array.isArray(obj.teams) ||
+        obj.teams.length > 20 ||
+        !obj.dataByTeam ||
+        typeof obj.dataByTeam !== 'object' ||
+        Array.isArray(obj.dataByTeam)
+      ) {
         setErrorMsg('El archivo no es una copia válida de TurnosPro (.json).');
         return;
       }

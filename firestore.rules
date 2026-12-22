@@ -67,6 +67,26 @@ service cloud.firestore {
       return isOwner(userId) || isFullAuthorizedViewer(userId);
     }
 
+    function canReadSchedule(userId, status) {
+      return canReadFullWorkspace(userId) || (isAuthorizedViewer(userId) && status == 'published');
+    }
+
+    function canReadTeamWeekEntries(userId, teamId, weekId) {
+      return canReadFullWorkspace(userId) || (
+        isAuthorizedViewer(userId)
+        && exists(/databases/$(database)/documents/users/$(userId)/teams/$(teamId)/weeklySchedules/$(weekId))
+        && get(/databases/$(database)/documents/users/$(userId)/teams/$(teamId)/weeklySchedules/$(weekId)).data.status == 'published'
+      );
+    }
+
+    function canReadDefaultWeekEntries(userId, weekId) {
+      return canReadFullWorkspace(userId) || (
+        isAuthorizedViewer(userId)
+        && exists(/databases/$(database)/documents/users/$(userId)/weeklySchedules/$(weekId))
+        && get(/databases/$(database)/documents/users/$(userId)/weeklySchedules/$(weekId)).data.status == 'published'
+      );
+    }
+
     function canReadMemberPrivateInfo(userId) {
       return isOwner(userId) || canViewerSeeEmployeeNumbers(userId);
     }
@@ -446,7 +466,7 @@ service cloud.firestore {
     }
 
     match /publicTechLinks/{token} {
-      allow get: if isValidPublicTechToken(token) && (
+      allow get: if isValidPublicTechToken(token) && resource != null && (
         existing().active == true ||
         (isSignedIn() && existing().ownerId == request.auth.uid)
       );
@@ -676,8 +696,8 @@ service cloud.firestore {
         }
 
         match /weeklySchedules/{weekId} {
-          allow get: if canReadWorkspace(userId) && isValidId(teamId) && isValidId(weekId) && isTeamParentOwned(userId, teamId);
-          allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
+          allow get: if isValidId(teamId) && isValidId(weekId) && canReadSchedule(userId, existing().status) && isTeamParentOwned(userId, teamId);
+          allow list: if canReadSchedule(userId, resource.data.status) && resource.data.ownerId == userId;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(teamId)
@@ -699,8 +719,8 @@ service cloud.firestore {
           allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(weekId) && isTeamParentOwned(userId, teamId);
 
           match /entries/{entryId} {
-            allow get: if canReadWorkspace(userId) && isValidId(teamId) && isValidId(weekId) && isValidId(entryId) && isTeamParentOwned(userId, teamId);
-            allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
+            allow get: if isValidId(teamId) && isValidId(weekId) && isValidId(entryId) && canReadTeamWeekEntries(userId, teamId, weekId) && isTeamParentOwned(userId, teamId);
+            allow list: if isValidId(teamId) && isValidId(weekId) && canReadTeamWeekEntries(userId, teamId, weekId) && resource.data.ownerId == userId;
             allow create: if isVerifiedOwner(userId)
               && isValidId(userId)
               && isValidId(teamId)
@@ -845,8 +865,8 @@ service cloud.firestore {
       }
 
       match /weeklySchedules/{weekId} {
-        allow get: if canReadWorkspace(userId) && isValidId(weekId);
-        allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
+        allow get: if isValidId(weekId) && canReadSchedule(userId, existing().status);
+        allow list: if canReadSchedule(userId, resource.data.status) && resource.data.ownerId == userId;
         allow create: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(weekId)
@@ -864,8 +884,8 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId) && isValidId(weekId);
 
         match /entries/{entryId} {
-          allow get: if canReadWorkspace(userId) && isValidId(weekId) && isValidId(entryId);
-          allow list: if canReadWorkspace(userId) && resource.data.ownerId == userId;
+          allow get: if isValidId(weekId) && isValidId(entryId) && canReadDefaultWeekEntries(userId, weekId);
+          allow list: if isValidId(weekId) && canReadDefaultWeekEntries(userId, weekId) && resource.data.ownerId == userId;
           allow create: if isVerifiedOwner(userId)
             && isValidId(userId)
             && isValidId(weekId)

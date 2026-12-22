@@ -1656,11 +1656,35 @@ export async function callScheduleApi(payload: ScheduleApiPayload, useLocalRules
     return runLocalSmartPlanner(payload);
   }
 
+  let idToken: string | null = null;
+  try {
+    const { auth } = await import('../services/firebaseClient');
+    if (auth.currentUser) {
+      idToken = await auth.currentUser.getIdToken();
+    }
+  } catch {
+    idToken = null;
+  }
+
+  if (!idToken) {
+    if (payload.mode === 'generate') {
+      const localRes = runLocalSmartPlanner(payload);
+      return {
+        ...localRes,
+        summary: `${localRes.summary} (Generado con motor de reglas locales).`.slice(0, 580),
+      };
+    }
+    throw new Error('Inicia sesión con Google para usar el asistente IA o utiliza el modo de reglas locales.');
+  }
+
   let res: Response;
   try {
     res = await fetch('/api/generate-schedule', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
       body: JSON.stringify(payload),
     });
   } catch {

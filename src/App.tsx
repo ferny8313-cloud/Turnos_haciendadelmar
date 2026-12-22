@@ -39,6 +39,7 @@ import { AccountingTab } from './components/AccountingTab';
 import { MonthlyGrid } from './components/MonthlyGrid';
 import { MyShiftsView } from './components/MyShiftsView';
 import { NightControlTab } from './components/NightControlTab';
+import { PublicTechScheduleView } from './components/PublicTechScheduleView';
 import { ScheduleToolbar } from './components/ScheduleToolbar';
 import { ShiftsTab } from './components/ShiftsTab';
 import { ShiftSwapModal } from './components/ShiftSwapModal';
@@ -80,6 +81,7 @@ import {
   MemberPrivateInfo,
   MonthPickerState,
   PlanTargetGroup,
+  PublicTechLink,
   RotationOptions,
   ScheduleChangeLog,
   ScheduleEntry,
@@ -134,6 +136,12 @@ import {
   emailToViewerKey,
   normalizeViewerEmail,
 } from './utils/viewerAccess';
+import {
+  buildPublicTechSnapshots,
+  clearPublicTechTokenFromUrl,
+  generatePublicTechToken,
+  getPublicTechTokenFromUrl,
+} from './utils/publicTechLinks';
 
 function buildWeekLockedAbsencesFromPlans(
   ws: TeamWorkspace,
@@ -434,7 +442,12 @@ function TurnosProApp() {
   const [loadingYearEntries, setLoadingYearEntries] = useState(false);
   const [entriesMutationTick, setEntriesMutationTick] = useState(0);
 
+  const [publicTechToken, setPublicTechToken] = useState<string | null>(() =>
+    getPublicTechTokenFromUrl()
+  );
   const [authorizedViewers, setAuthorizedViewers] = useState<AuthorizedViewer[]>([]);
+  const [publicTechLinks, setPublicTechLinks] = useState<PublicTechLink[]>([]);
+  const [syncingPublicLinks, setSyncingPublicLinks] = useState(false);
   const [sharedWorkspaces, setSharedWorkspaces] = useState<ViewerInvite[]>([]);
   const [selectedViewerOwnerId, setSelectedViewerOwnerId] = useState<string | null>(null);
   const [viewerAccessModalOpen, setViewerAccessModalOpen] = useState(false);
@@ -460,6 +473,8 @@ function TurnosProApp() {
   const autoSelectedViewerRef = useRef<string | null>(null);
   const sharedWorkspacesRef = useRef<ViewerInvite[]>([]);
   sharedWorkspacesRef.current = sharedWorkspaces;
+  const publicTechLinksRef = useRef<PublicTechLink[]>([]);
+  publicTechLinksRef.current = publicTechLinks;
 
   const activeViewerGrant = useMemo(() => {
     if (!user || user.isLocalDemo || !selectedViewerOwnerId) return null;
@@ -624,6 +639,7 @@ function TurnosProApp() {
   );
 
   useEffect(() => {
+    if (publicTechToken) return;
     testConnection();
     const isDemoActive = sessionStorage.getItem('turnospro_demo_session') === '1';
     if (isDemoActive) {
@@ -679,6 +695,7 @@ function TurnosProApp() {
         setMonthEntries({});
         setYearEntriesByTeam({});
         setAuthorizedViewers([]);
+        setPublicTechLinks([]);
         setSharedWorkspaces([]);
         setSelectedViewerOwnerId(null);
         setViewerAccessModalOpen(false);
@@ -689,7 +706,7 @@ function TurnosProApp() {
       setAuthReady(true);
     });
     return () => unsub();
-  }, []);
+  }, [publicTechToken]);
 
   useEffect(() => {
     if (!user || !user.isLocalDemo) return;
@@ -752,6 +769,30 @@ function TurnosProApp() {
       },
       err => {
         handleFirestoreError(err, OperationType.LIST, path);
+      }
+    );
+    return () => unsub();
+  }, [authReady, user, isReadOnly]);
+
+  useEffect(() => {
+    if (!authReady || !user || user.isLocalDemo || isReadOnly) {
+      setPublicTechLinks([]);
+      return;
+    }
+    const uid = user.uid;
+    const unsub = onSnapshot(
+      query(collection(db, 'publicTechLinks'), where('ownerId', '==', uid), limit(100)),
+      snap => {
+        const list: PublicTechLink[] = snap.docs
+          .map(d => ({
+            id: d.id,
+            ...(d.data() as Omit<PublicTechLink, 'id'>),
+          }))
+          .sort((a, b) => a.label.localeCompare(b.label, 'es'));
+        setPublicTechLinks(list);
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'publicTechLinks');
       }
     );
     return () => unsub();
@@ -1003,9 +1044,17 @@ function TurnosProApp() {
       );
 
       const schedPath = teamSubColPath(uid, team.id, 'weeklySchedules');
+      const schedQuery = isTechnicianOnly
+        ? query(
+            teamSubCol(uid, team.id, 'weeklySchedules'),
+            where('ownerId', '==', uid),
+            where('status', '==', 'published'),
+            limit(200)
+          )
+        : query(teamSubCol(uid, team.id, 'weeklySchedules'), where('ownerId', '==', uid), limit(200));
       unsubs.push(
         onSnapshot(
-          query(teamSubCol(uid, team.id, 'weeklySchedules'), where('ownerId', '==', uid), limit(200)),
+          schedQuery,
           snap => {
             const schedules: WeeklySchedule[] = snap.docs.map(d => {
               const data = d.data() as WeeklySchedule & { shiftOverridesJson?: string };
@@ -1126,9 +1175,24 @@ function TurnosProApp() {
               return { ...prev, [team.id]: { ...curr, entries } };
             });
           },
-          onListenerError(entriesPath)
-        )
-      );
+            err => {
+              if (isTechnicianOnly && (err as { code?: string })?.code === 'permission-denied') {
+                setWorkspaces(prev => {
+                  const curr = prev[team.id] || {
+                    shiftTypes: [],
+                    teamMembers: [],
+                    schedules: [],
+                    entries: [],
+                    ledgers: [],
+                  };
+                  return { ...prev, [team.id]: { ...curr, entries: [] } };
+                });
+                return;
+              }
+              onListenerError(entriesPath)(err);
+            }
+          )
+        );
     });
 
     return () => {
@@ -1209,6 +1273,16 @@ function TurnosProApp() {
               }));
             },
             err => {
+              if (isTechnicianOnly && (err as { code?: string })?.code === 'permission-denied') {
+                setMonthEntries(prev => ({
+                  ...prev,
+                  [team.id]: {
+                    ...(prev[team.id] || {}),
+                    [row.weekId]: [],
+                  },
+                }));
+                return;
+              }
               if (isReadOnly && (err as { code?: string })?.code === 'permission-denied') {
                 setWorkspaceError('Tu acceso de solo lectura fue modificado o revocado.');
                 return;
@@ -2588,6 +2662,9 @@ function TurnosProApp() {
         `Vaciado ${targetScope === 'mes' ? 'de mes' : 'de semana'} (${targetGroup})`,
         targetScope === 'mes' ? monthLabel : weekLabel
       );
+      if (publicTechLinksRef.current.length > 0) {
+        syncPublicTechLinks().catch(console.error);
+      }
       setClearModal(null);
     } catch (err) {
       setClearModal(prev =>
@@ -3818,6 +3895,8 @@ function TurnosProApp() {
     await logScheduleChange(teamId, 'swap', summaryText, scope === 'mes' ? monthLabel : weekLabel);
     if (user.isLocalDemo) {
       syncLocalDemoToReact(weekId, monthRows);
+    } else if (publicTechLinksRef.current.length > 0) {
+      syncPublicTechLinks().catch(console.error);
     }
   };
 
@@ -3852,6 +3931,9 @@ function TurnosProApp() {
         : `Pasado a borrador ${scope === 'mes' ? `el mes ${monthLabel}` : `la semana ${weekLabel}`}`,
       scope === 'mes' ? monthLabel : weekLabel
     );
+    if (!user.isLocalDemo && publicTechLinksRef.current.length > 0) {
+      syncPublicTechLinks().catch(console.error);
+    }
   };
 
   const handleBuildBackup = async (): Promise<TurnosProBackupPayload> => {
@@ -3968,7 +4050,19 @@ function TurnosProApp() {
         ops.push(b => b.set(teamSubDoc(uid, tid, 'annualVacationPlans', vid), { ...v, id: vid, ownerId: uid }, { merge: true }));
       });
       (d.schedules || []).forEach(s => {
+        if (typeof s.weekStart !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s.weekStart)) return;
         const wid = sanitizeId(s.id);
+        const safeOverrides: Record<string, ShiftOverride> = {};
+        if (s.shiftOverrides && typeof s.shiftOverrides === 'object' && !Array.isArray(s.shiftOverrides)) {
+          Object.entries(s.shiftOverrides).slice(0, 50).forEach(([k, v]) => {
+            if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+            if (!v || typeof v !== 'object') return;
+            const ov: ShiftOverride = {};
+            if (typeof v.startTime === 'string' && /^[0-2][0-9]:[0-5][0-9]$/.test(v.startTime)) ov.startTime = v.startTime;
+            if (typeof v.endTime === 'string' && /^[0-2][0-9]:[0-5][0-9]$/.test(v.endTime)) ov.endTime = v.endTime;
+            if (ov.startTime || ov.endTime) safeOverrides[sanitizeId(k)] = ov;
+          });
+        }
         const cleanSched: WeeklySchedule = {
           id: wid,
           ownerId: uid,
@@ -3977,7 +4071,7 @@ function TurnosProApp() {
           status: s.status === 'published' ? 'published' : 'draft',
           ...(s.instructions ? { instructions: clampStr(s.instructions, 1000) } : {}),
           ...(s.summary ? { summary: clampStr(s.summary, 800) } : {}),
-          ...(s.shiftOverrides ? { shiftOverrides: s.shiftOverrides } : {}),
+          ...(Object.keys(safeOverrides).length > 0 ? { shiftOverrides: safeOverrides } : {}),
         };
         ops.push(b => b.set(teamSubDoc(uid, tid, 'weeklySchedules', wid), cleanSched, { merge: true }));
       });
@@ -4010,6 +4104,9 @@ function TurnosProApp() {
 
     const firstTeamId = payload.teams[0]?.id || activeTeam?.id || DEFAULT_TEAM_ID;
     await logScheduleChange(firstTeamId, 'restore', `Copia JSON restaurada (${payload.exportedAt.slice(0, 10)})`);
+    if (publicTechLinksRef.current.length > 0) {
+      syncPublicTechLinks().catch(console.error);
+    }
   };
 
   const handleAddViewer = async (params: {
@@ -4104,11 +4201,179 @@ function TurnosProApp() {
     await batch.commit();
   };
 
+  const syncPublicTechLinks = async (targetLinks?: PublicTechLink[]) => {
+    if (!user || user.isLocalDemo || isReadOnly) return;
+    const linksToSync = (targetLinks ?? publicTechLinksRef.current).filter(lk => lk.active);
+    if (linksToSync.length === 0) return;
+
+    setSyncingPublicLinks(true);
+    try {
+      const uid = user.uid;
+      const freshWorkspaces: Record<string, TeamWorkspace> = {};
+      const publishedEntriesByTeamWeek: Record<string, Record<string, ScheduleEntry[]>> = {};
+
+      for (const team of teams) {
+        const baseWs = workspaces[team.id] || {
+          shiftTypes: [],
+          teamMembers: [],
+          schedules: [],
+          entries: [],
+        };
+        const schedSnap = await getDocs(
+          query(teamSubCol(uid, team.id, 'weeklySchedules'), where('ownerId', '==', uid), limit(250))
+        );
+        const freshSchedules: WeeklySchedule[] = schedSnap.docs.map(d => ({
+          id: d.id,
+          ...(d.data() as Omit<WeeklySchedule, 'id'>),
+        }));
+        freshWorkspaces[team.id] = {
+          ...baseWs,
+          schedules: freshSchedules,
+        };
+        const publishedIds = freshSchedules.filter(s => s.status === 'published').map(s => s.id);
+        publishedEntriesByTeamWeek[team.id] =
+          publishedIds.length > 0 ? await readTeamWeeksEntries(team.id, publishedIds) : {};
+      }
+
+      const nowIso = new Date().toISOString().slice(0, 19);
+      for (const link of linksToSync) {
+        const { availableMonths, months } = buildPublicTechSnapshots({
+          teams,
+          workspaces: freshWorkspaces,
+          publishedEntriesByTeamWeek,
+          linkedMemberId: link.linkedMemberId || '',
+        });
+
+        const existingMonthsSnap = await getDocs(
+          query(collection(db, 'publicTechLinks', link.id, 'months'), where('ownerId', '==', uid), limit(100))
+        );
+        const keepSet = new Set(availableMonths);
+        const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+
+        availableMonths.forEach(monthKey => {
+          ops.push(b =>
+            b.set(doc(db, 'publicTechLinks', link.id, 'months', monthKey), {
+              id: monthKey,
+              token: link.id,
+              ownerId: uid,
+              updatedAt: nowIso,
+              teams: months[monthKey],
+            })
+          );
+        });
+
+        existingMonthsSnap.docs.forEach(d => {
+          if (!keepSet.has(d.id)) {
+            ops.push(b => b.delete(d.ref));
+          }
+        });
+
+        ops.push(b =>
+          b.set(
+            doc(db, 'publicTechLinks', link.id),
+            { availableMonths, updatedAt: nowIso },
+            { merge: true }
+          )
+        );
+
+        for (let i = 0; i < ops.length; i += 300) {
+          const batch = writeBatch(db);
+          ops.slice(i, i + 300).forEach(fn => fn(batch));
+          await batch.commit();
+        }
+      }
+    } finally {
+      setSyncingPublicLinks(false);
+    }
+  };
+
+  const handleCreatePublicLink = async (params: {
+    label: string;
+    linkedMemberId: string;
+  }): Promise<PublicTechLink> => {
+    if (!user || user.isLocalDemo || isReadOnly) {
+      throw new Error('Solo el propietario puede crear enlaces.');
+    }
+    const token = generatePublicTechToken();
+    const nowIso = new Date().toISOString().slice(0, 19);
+    const linkDoc: PublicTechLink = {
+      id: token,
+      ownerId: user.uid,
+      label: clampStr(params.label || 'Cuadrante publicado', 120),
+      linkedMemberId: clampStr(params.linkedMemberId || '', 128),
+      active: true,
+      updatedAt: nowIso,
+      availableMonths: [],
+    };
+    await setDoc(doc(db, 'publicTechLinks', token), linkDoc);
+    await syncPublicTechLinks([linkDoc]);
+    return linkDoc;
+  };
+
+  const handleUpdatePublicLink = async (
+    link: PublicTechLink,
+    patch: { active?: boolean; label?: string; linkedMemberId?: string }
+  ) => {
+    if (!user || user.isLocalDemo || isReadOnly) return;
+    const nowIso = new Date().toISOString().slice(0, 19);
+    const updatePayload: Record<string, unknown> = { updatedAt: nowIso };
+    if (patch.active !== undefined) updatePayload.active = Boolean(patch.active);
+    if (patch.label !== undefined) updatePayload.label = clampStr(patch.label || 'Cuadrante', 120);
+    if (patch.linkedMemberId !== undefined) {
+      updatePayload.linkedMemberId = clampStr(patch.linkedMemberId, 128);
+    }
+    await setDoc(doc(db, 'publicTechLinks', link.id), updatePayload, { merge: true });
+    if (patch.active === true || patch.linkedMemberId !== undefined) {
+      const updatedLink: PublicTechLink = {
+        ...link,
+        active: patch.active !== undefined ? Boolean(patch.active) : link.active,
+        linkedMemberId:
+          patch.linkedMemberId !== undefined ? clampStr(patch.linkedMemberId, 128) : link.linkedMemberId,
+      };
+      if (updatedLink.active) {
+        await syncPublicTechLinks([updatedLink]);
+      }
+    }
+  };
+
+  const handleDeletePublicLink = async (link: PublicTechLink) => {
+    if (!user || user.isLocalDemo || isReadOnly) return;
+    const uid = user.uid;
+    const monthsSnap = await getDocs(
+      query(collection(db, 'publicTechLinks', link.id, 'months'), where('ownerId', '==', uid), limit(100))
+    );
+    const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+    monthsSnap.docs.forEach(d => ops.push(b => b.delete(d.ref)));
+    ops.push(b => b.delete(doc(db, 'publicTechLinks', link.id)));
+    for (let i = 0; i < ops.length; i += 300) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 300).forEach(fn => fn(batch));
+      await batch.commit();
+    }
+  };
+
+  const handleRegeneratePublicLink = async (link: PublicTechLink): Promise<PublicTechLink> => {
+    if (!user || user.isLocalDemo || isReadOnly) {
+      throw new Error('Solo el propietario puede regenerar enlaces.');
+    }
+    const fresh = await handleCreatePublicLink({
+      label: link.label,
+      linkedMemberId: link.linkedMemberId,
+    });
+    if (!link.active) {
+      await handleUpdatePublicLink(fresh, { active: false });
+      fresh.active = false;
+    }
+    await handleDeletePublicLink(link);
+    return fresh;
+  };
+
   const handleLogout = async () => {
     setWorkspaceError(null);
     setSelectedViewerOwnerId(null);
     setSharedWorkspaces([]);
     setAuthorizedViewers([]);
+    setPublicTechLinks([]);
     setViewerAccessModalOpen(false);
     setSwapModalOpen(false);
     setBalanceModalOpen(false);
@@ -4125,6 +4390,18 @@ function TurnosProApp() {
   };
 
   const isEmbedded = typeof window !== 'undefined' && window.self !== window.top;
+
+  if (publicTechToken) {
+    return (
+      <PublicTechScheduleView
+        token={publicTechToken}
+        onExitToAdmin={() => {
+          clearPublicTechTokenFromUrl();
+          setPublicTechToken(null);
+        }}
+      />
+    );
+  }
 
   if (!authReady) {
     return (
@@ -4748,7 +5025,14 @@ function TurnosProApp() {
       {!isReadOnly && !user.isLocalDemo && viewerAccessModalOpen && (
         <ViewerAccessModal
           viewers={authorizedViewers}
+          publicLinks={publicTechLinks}
           members={activeWs.teamMembers}
+          syncingLinks={syncingPublicLinks}
+          onCreatePublicLink={handleCreatePublicLink}
+          onUpdatePublicLink={handleUpdatePublicLink}
+          onRegeneratePublicLink={handleRegeneratePublicLink}
+          onDeletePublicLink={handleDeletePublicLink}
+          onSyncAllPublicLinks={() => syncPublicTechLinks()}
           onAddViewer={handleAddViewer}
           onUpdateViewer={handleUpdateViewer}
           onDeleteViewer={handleDeleteViewer}

@@ -1,4 +1,6 @@
 import express from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -51,14 +53,138 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function getFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    return String(raw.projectId || process.env.FIREBASE_PROJECT_ID || '').trim();
+  } catch {
+    return String(process.env.FIREBASE_PROJECT_ID || '').trim();
+  }
+}
+
+const FIREBASE_PROJECT_ID = getFirebaseProjectId();
+let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedCerts && now < cachedCerts.expiresAt) return cachedCerts.certs;
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) throw new Error('Unable to fetch auth certs');
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.min(3600, Math.max(60, Number(maxAgeMatch[1]))) : 300;
+  const certs = (await resp.json()) as Record<string, string>;
+  cachedCerts = { certs, expiresAt: now + maxAgeSec * 1000 };
+  return certs;
+}
+
+function base64UrlDecode(str: string): Buffer {
+  const normalized = str.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+  return Buffer.from(normalized + pad, 'base64');
+}
+
+async function verifyFirebaseIdToken(authHeader: string | undefined): Promise<{ uid: string } | null> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  if (!FIREBASE_PROJECT_ID) return null;
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    const certs = await getGooglePublicCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const validSig = verifier.verify(cert, base64UrlDecode(parts[2]));
+    if (!validSig) return null;
+
+    const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8')) as {
+      iss?: string;
+      aud?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (typeof payload.sub !== 'string' || payload.sub.length === 0 || payload.sub.length > 128) return null;
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+    if (typeof payload.iat !== 'number' || payload.iat > nowSec + 60) return null;
+
+    return { uid: payload.sub };
+  } catch {
+    return null;
+  }
+}
+
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const RATE_LIMIT_MAX = 20;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+
+function checkRateLimit(key: string): boolean {
+  const now = Date.now();
+  if (rateBuckets.size > 500) {
+    for (const [k, v] of rateBuckets.entries()) {
+      if (now >= v.resetAt) rateBuckets.delete(k);
+    }
+  }
+  const bucket = rateBuckets.get(key);
+  if (!bucket || now >= bucket.resetAt) {
+    rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return true;
+  }
+  if (bucket.count >= RATE_LIMIT_MAX) return false;
+  bucket.count += 1;
+  return true;
+}
+
+function clampText(val: unknown, maxLen: number): string {
+  return String(val ?? '').slice(0, maxLen);
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+  app.use(express.json({ limit: '512kb' }));
 
   app.post('/api/generate-schedule', async (req, res) => {
     try {
-      const body = req.body || {};
-      const mode = String(body.mode || 'generate');
+      const verified = await verifyFirebaseIdToken(req.headers.authorization);
+      if (!verified) {
+        return res.status(401).json({
+          error: 'Debes iniciar sesión con Google para utilizar el asistente IA del servidor.',
+        });
+      }
+
+      const rateKey = `${verified.uid}:${req.ip || 'unknown'}`;
+      if (!checkRateLimit(rateKey)) {
+        return res.status(429).json({
+          error: 'Has realizado demasiadas solicitudes seguidas. Espera un minuto y vuelve a intentarlo.',
+        });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const mode = clampText(body.mode || 'generate', 32);
       if (!['ask_criteria', 'chat', 'generate'].includes(mode)) {
         return res.status(400).json({ error: 'Modo de asistente no válido.' });
       }
@@ -70,10 +196,10 @@ async function startServer() {
         });
       }
 
-      const rawShifts: ShiftInput[] = Array.isArray(body.shiftTypes) ? body.shiftTypes : [];
-      const rawMembers: MemberInput[] = Array.isArray(body.teamMembers) ? body.teamMembers : [];
-      const activeShifts = rawShifts.filter(s => s && s.active !== false);
-      const activeMembers = rawMembers.filter(m => m && m.active !== false);
+      const rawShifts: ShiftInput[] = Array.isArray(body.shiftTypes) ? body.shiftTypes.slice(0, 40) : [];
+      const rawMembers: MemberInput[] = Array.isArray(body.teamMembers) ? body.teamMembers.slice(0, 100) : [];
+      const activeShifts = rawShifts.filter(s => s && typeof s === 'object' && s.active !== false);
+      const activeMembers = rawMembers.filter(m => m && typeof m === 'object' && m.active !== false);
 
       if (activeShifts.filter(s => !isAbsence(s)).length === 0) {
         return res.status(400).json({ error: 'Debes tener al menos un turno de trabajo activo.' });
@@ -106,24 +232,29 @@ async function startServer() {
           : activeMembers;
 
       const contextPayload = {
-        weekStart: String(body.weekStart || ''),
-        weekLabel: String(body.weekLabel || ''),
+        weekStart: clampText(body.weekStart, 16),
+        weekLabel: clampText(body.weekLabel, 100),
         targetGroup,
-        rotationStep: Number(body.rotationStep || 1),
-        totalWeeksToGenerate: Number(body.totalWeeksToGenerate || 1),
-        instructions: String(body.instructions || ''),
-        rotationOptions: body.rotationOptions || {},
-        answeredCriteria: Array.isArray(body.answeredCriteria) ? body.answeredCriteria : [],
-        chatHistory: Array.isArray(body.chatHistory) ? body.chatHistory.slice(-12) : [],
+        rotationStep: Math.min(52, Math.max(1, Number(body.rotationStep || 1))),
+        totalWeeksToGenerate: Math.min(12, Math.max(1, Number(body.totalWeeksToGenerate || 1))),
+        instructions: clampText(body.instructions, 1500),
+        rotationOptions: body.rotationOptions && typeof body.rotationOptions === 'object' ? body.rotationOptions : {},
+        answeredCriteria: Array.isArray(body.answeredCriteria) ? body.answeredCriteria.slice(0, 20) : [],
+        chatHistory: Array.isArray(body.chatHistory)
+          ? body.chatHistory.slice(-12).map((c: { role?: unknown; text?: unknown }) => ({
+              role: c?.role === 'assistant' ? 'assistant' : 'user',
+              text: clampText(c?.text, 800),
+            }))
+          : [],
         previousWeeks: Array.isArray(body.previousWeeks) ? body.previousWeeks.slice(-4) : [],
-        lockedAbsences: Array.isArray(body.lockedAbsences) ? body.lockedAbsences : [],
-        nextWeekLockedAbsences: Array.isArray(body.nextWeekLockedAbsences) ? body.nextWeekLockedAbsences : [],
+        lockedAbsences: Array.isArray(body.lockedAbsences) ? body.lockedAbsences.slice(0, 400) : [],
+        nextWeekLockedAbsences: Array.isArray(body.nextWeekLockedAbsences) ? body.nextWeekLockedAbsences.slice(0, 400) : [],
         shiftTypes: activeShifts.map(s => ({
-          id: s.id,
-          name: s.name,
-          code: s.code,
-          startTime: s.startTime,
-          endTime: s.endTime,
+          id: clampText(s.id, 128),
+          name: clampText(s.name, 80),
+          code: clampText(s.code, 12),
+          startTime: clampText(s.startTime, 8),
+          endTime: clampText(s.endTime, 8),
           isAbsence: isAbsence(s),
           isPiscinaShift: isPoolShift(s),
           minStaff: Number(s.minStaff || 0),
@@ -133,15 +264,15 @@ async function startServer() {
         teamMembers: scopedMembers.map(m => {
           const piscinero = isPoolMember(m);
           return {
-            id: m.id,
-            name: m.name,
-            role: m.role || '',
+            id: clampText(m.id, 128),
+            name: clampText(m.name, 80),
+            role: clampText(m.role, 60),
             rotationGroup: piscinero ? 'PISCINA' : 'SSTT',
-            maxWeeklyShifts: Number(m.maxWeeklyShifts || 5),
-            allowedShiftIds: Array.isArray(m.allowedShiftIds) ? m.allowedShiftIds : [],
-            preferredShiftIds: Array.isArray(m.preferredShiftIds) ? m.preferredShiftIds : [],
-            unavailableDays: Array.isArray(m.unavailableDays) ? m.unavailableDays : [],
-            notes: m.notes || '',
+            maxWeeklyShifts: Math.min(7, Math.max(1, Number(m.maxWeeklyShifts || 5))),
+            allowedShiftIds: Array.isArray(m.allowedShiftIds) ? m.allowedShiftIds.slice(0, 30) : [],
+            preferredShiftIds: Array.isArray(m.preferredShiftIds) ? m.preferredShiftIds.slice(0, 30) : [],
+            unavailableDays: Array.isArray(m.unavailableDays) ? m.unavailableDays.slice(0, 7) : [],
+            notes: clampText(m.notes, 400),
           };
         }),
       };
@@ -342,9 +473,8 @@ async function startServer() {
         assignments: validAssignments,
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Error interno generando el cuadrante.';
       console.error('Error in /api/generate-schedule:', err);
-      return res.status(500).json({ error: message });
+      return res.status(500).json({ error: 'Error interno generando el cuadrante. Inténtalo de nuevo o usa el modo de reglas locales.' });
     }
   });
 
