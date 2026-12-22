@@ -13,12 +13,7 @@ export const ZoomableGridWrapper: React.FC<ZoomableGridWrapperProps> = ({ minWid
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
-  const [zoom, setZoom] = useState<number>(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 640) {
-      return clampZoom((window.innerWidth - 34) / minWidth);
-    }
-    return 1;
-  });
+  const [zoom, setZoom] = useState<number>(1);
   const [boxDims, setBoxDims] = useState<{ w: number; h: number }>({ w: minWidth, h: 320 });
 
   useEffect(() => {
@@ -81,7 +76,7 @@ export const ZoomableGridWrapper: React.FC<ZoomableGridWrapperProps> = ({ minWid
   return (
     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden min-w-0">
       <div className="lg:hidden flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
-        <span>Pellizca con 2 dedos para achicar o agrandar</span>
+        <span>Desliza → o ajusta el zoom</span>
         <div className="flex items-center gap-1">
           <button
             type="button"

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../services/firebaseClient';
 import {
@@ -28,6 +28,15 @@ function formatMonthKey(monthKey: string): string {
   const mo = Number(parts[1]) - 1;
   if (!Number.isFinite(yr) || mo < 0 || mo > 11) return monthKey;
   return `${FULL_MONTHS[mo]} ${yr}`;
+}
+
+function formatCompactHours(start: string, end: string): string {
+  const s = String(start || '').slice(0, 5);
+  const e = String(end || '').slice(0, 5);
+  if (s.endsWith(':00') && e.endsWith(':00')) {
+    return `${s.slice(0, 2)}–${e.slice(0, 2)}`;
+  }
+  return `${s}–${e}`;
 }
 
 function getDefaultMonthKey(availableMonths: string[]): string {
@@ -70,6 +79,7 @@ function getDaysInMonthKey(monthKey: string): Array<{
   dayNum: number;
   dayIndex: number;
   dayShort: string;
+  dayFull: string;
   isWeekend: boolean;
 }> {
   const [yStr, mStr] = monthKey.split('-');
@@ -82,6 +92,7 @@ function getDaysInMonthKey(monthKey: string): Array<{
     dayNum: number;
     dayIndex: number;
     dayShort: string;
+    dayFull: string;
     isWeekend: boolean;
   }> = [];
   for (let d = 1; d <= total; d++) {
@@ -93,6 +104,7 @@ function getDaysInMonthKey(monthKey: string): Array<{
       dayNum: d,
       dayIndex,
       dayShort: DAYS[dayIndex].short,
+      dayFull: DAYS[dayIndex].full,
       isWeekend: dayIndex >= 5,
     });
   }
@@ -109,8 +121,14 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
   const [selectedMonth, setSelectedMonth] = useState('');
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [selectedMemberId, setSelectedMemberId] = useState('');
-  const [viewMode, setViewMode] = useState<'calendar' | 'grid'>('calendar');
+  const [selectedDayIso, setSelectedDayIso] = useState('');
+  const [viewMode, setViewMode] = useState<'day' | 'calendar' | 'grid'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'day' : 'grid'
+  );
   const [loadingMonth, setLoadingMonth] = useState(false);
+  const dayStripRef = useRef<HTMLDivElement>(null);
+
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   const loadMeta = useCallback(async () => {
     setLoadingMeta(true);
@@ -131,8 +149,15 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
       setLinkMeta(data);
       const months = Array.isArray(data.availableMonths) ? [...data.availableMonths].sort() : [];
       setSelectedMonth(prev => (prev && months.includes(prev) ? prev : getDefaultMonthKey(months)));
-      setViewMode(data.linkedMemberId ? 'calendar' : 'grid');
-      if (data.linkedMemberId) setSelectedMemberId(data.linkedMemberId);
+      if (data.linkedMemberId) {
+        setViewMode('calendar');
+        setSelectedMemberId(data.linkedMemberId);
+      } else {
+        setViewMode(prev => {
+          if (prev === 'calendar') return 'calendar';
+          return typeof window !== 'undefined' && window.innerWidth < 768 ? 'day' : 'grid';
+        });
+      }
       setMonthCache({});
     } catch {
       setLinkMeta(null);
@@ -169,7 +194,6 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
       setLoadingMonth(true);
       try {
         await fetchMonthDoc(selectedMonth);
-        const todayIso = new Date().toISOString().slice(0, 10);
         const endIso = addDays(todayIso, 6);
         const todayKey = todayIso.slice(0, 7);
         const endKey = endIso.slice(0, 7);
@@ -185,7 +209,7 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
     return () => {
       active = false;
     };
-  }, [linkMeta, selectedMonth, fetchMonthDoc]);
+  }, [linkMeta, selectedMonth, fetchMonthDoc, todayIso]);
 
   const currentMonthDoc = selectedMonth ? monthCache[selectedMonth] : undefined;
   const teamIds = useMemo(() => {
@@ -217,18 +241,44 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
   const monthDays = useMemo(() => getDaysInMonthKey(selectedMonth), [selectedMonth]);
   const leadingBlanks = monthDays.length > 0 ? monthDays[0].dayIndex : 0;
 
+  useEffect(() => {
+    if (monthDays.length === 0) return;
+    setSelectedDayIso(prev => {
+      if (prev && monthDays.some(d => d.iso === prev)) return prev;
+      if (monthDays.some(d => d.iso === todayIso)) return todayIso;
+      const firstPublished = currentTeam
+        ? monthDays.find(d => currentTeam.days?.[d.iso] && Object.keys(currentTeam.days[d.iso]).length > 0)
+        : undefined;
+      return firstPublished?.iso || monthDays[0].iso;
+    });
+  }, [monthDays, todayIso, currentTeam]);
+
+  useEffect(() => {
+    if (!selectedDayIso || !dayStripRef.current) return;
+    const activeBtn = dayStripRef.current.querySelector(`[data-day-iso="${selectedDayIso}"]`) as HTMLElement | null;
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [selectedDayIso, viewMode]);
+
+  const selectedDayMeta = useMemo(
+    () => monthDays.find(d => d.iso === selectedDayIso) || monthDays[0],
+    [monthDays, selectedDayIso]
+  );
+
+  const selectedDayIdx = selectedDayMeta ? monthDays.findIndex(d => d.iso === selectedDayMeta.iso) : -1;
+
   const upcoming7 = useMemo(() => {
     if (!effectiveMember || !selectedTeamId) return [];
-    const todayIso = new Date().toISOString().slice(0, 10);
     return Array.from({ length: 7 }, (_, i) => {
       const iso = addDays(todayIso, i);
       const mKey = iso.slice(0, 7);
       const dt = parseIsoDate(iso);
       const dIdx = (dt.getDay() + 6) % 7;
       const cell = monthCache[mKey]?.teams?.[selectedTeamId]?.days?.[iso]?.[effectiveMember.id];
-      return { iso, dayShort: DAYS[dIdx].short, cell };
+      return { iso, dayShort: DAYS[dIdx].short, dayFull: DAYS[dIdx].full, cell };
     });
-  }, [effectiveMember, selectedTeamId, monthCache]);
+  }, [effectiveMember, selectedTeamId, monthCache, todayIso]);
 
   const totals = useMemo(() => {
     let worked = 0;
@@ -250,6 +300,12 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
     });
     return { worked, rest, vac, night };
   }, [currentTeam, effectiveMember, monthDays]);
+
+  const selectedMemberDayCell =
+    effectiveMember && selectedDayMeta
+      ? currentTeam?.days?.[selectedDayMeta.iso]?.[effectiveMember.id]
+      : undefined;
+  const selectedMemberDayVis = selectedMemberDayCell ? getCellStyle(selectedMemberDayCell) : null;
 
   const availableMonths = linkMeta?.availableMonths ? [...linkMeta.availableMonths].sort() : [];
   const monthIdx = availableMonths.indexOf(selectedMonth);
@@ -276,15 +332,13 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-amber-900">
               {errorMsg || 'Enlace no disponible.'}
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={loadMeta}
-                className="px-3.5 py-2 rounded-lg bg-[#006356] text-white font-semibold hover:bg-[#004d43] cursor-pointer"
-              >
-                Reintentar
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={loadMeta}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#006356] text-white font-semibold hover:bg-[#004d43] cursor-pointer"
+            >
+              Reintentar
+            </button>
           </div>
         </div>
       </div>
@@ -293,52 +347,48 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
 
   return (
     <div className="min-h-screen bg-[#f6f8f7] text-slate-900 flex flex-col">
-      <header className="bg-[#006356] border-b-2 border-[#c59316] px-4 sm:px-6 py-3.5 text-white">
-        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#f3cf6b]">
-              Hotel Hacienda del Mar · Meliá Collection
+      <header className="bg-[#006356] border-b-2 border-[#c59316] px-3.5 sm:px-6 py-3 text-white">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#f3cf6b] truncate">
+              Hotel Hacienda del Mar · Solo lectura
             </div>
-            <div className="text-base sm:text-lg font-bold leading-tight mt-0.5">
+            <div className="text-base sm:text-lg font-bold leading-tight mt-0.5 truncate">
               {linkMeta.label}
             </div>
           </div>
-          <div className="flex items-center gap-2 text-xs">
-            <span className="px-2 py-0.5 rounded bg-[#c59316]/25 border border-[#f4d26a]/50 text-[#f4d26a] text-[10px] font-semibold uppercase tracking-wide">
-              Solo lectura
-            </span>
-            <button
-              type="button"
-              onClick={loadMeta}
-              className="px-3 py-1.5 rounded-lg border border-white/25 bg-white/10 hover:bg-white/20 text-white font-medium cursor-pointer"
-            >
-              Actualizar
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={loadMeta}
+            className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-white/25 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold shrink-0 cursor-pointer"
+          >
+            Actualizar
+          </button>
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-5 space-y-4">
+      <main className="flex-1 w-full max-w-5xl mx-auto px-2.5 sm:px-6 py-3.5 sm:py-5 space-y-3.5">
         {availableMonths.length === 0 ? (
-          <div className="bg-white border border-[#d8e1de] rounded-2xl p-8 text-center text-xs text-slate-600">
+          <div className="bg-white border border-[#d8e1de] rounded-2xl p-8 text-center text-sm text-slate-600">
             Todavía no hay semanas publicadas para consultar. Vuelve a intentarlo cuando tu responsable publique el cuadrante.
           </div>
         ) : (
           <>
-            <div className="bg-white border border-[#d8e1de] rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+            <div className="bg-white border border-[#d8e1de] rounded-2xl p-3 sm:p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
                   disabled={monthIdx <= 0}
                   onClick={() => setSelectedMonth(availableMonths[monthIdx - 1])}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold disabled:opacity-40 cursor-pointer hover:bg-slate-100"
+                  className="min-h-[42px] min-w-[42px] rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold disabled:opacity-35 cursor-pointer hover:bg-slate-100"
+                  aria-label="Mes anterior"
                 >
-                  ←
+                  ‹
                 </button>
                 <select
                   value={selectedMonth}
                   onChange={e => setSelectedMonth(e.target.value)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900"
+                  className="flex-1 min-h-[42px] max-w-[260px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 text-center"
                 >
                   {availableMonths.map(m => (
                     <option key={m} value={m}>
@@ -350,69 +400,196 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                   type="button"
                   disabled={monthIdx < 0 || monthIdx >= availableMonths.length - 1}
                   onClick={() => setSelectedMonth(availableMonths[monthIdx + 1])}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold disabled:opacity-40 cursor-pointer hover:bg-slate-100"
+                  className="min-h-[42px] min-w-[42px] rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold disabled:opacity-35 cursor-pointer hover:bg-slate-100"
+                  aria-label="Mes siguiente"
                 >
-                  →
+                  ›
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                {teamIds.length > 1 && (
-                  <select
-                    value={selectedTeamId}
-                    onChange={e => setSelectedTeamId(e.target.value)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium"
-                  >
-                    {teamIds.map(tid => (
-                      <option key={tid} value={tid}>
-                        {currentMonthDoc?.teams?.[tid]?.name || tid}
-                      </option>
-                    ))}
-                  </select>
-                )}
+              {(teamIds.length > 1 || !isSingleLocked) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {teamIds.length > 1 && (
+                    <select
+                      value={selectedTeamId}
+                      onChange={e => setSelectedTeamId(e.target.value)}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold flex-1 sm:flex-none"
+                    >
+                      {teamIds.map(tid => (
+                        <option key={tid} value={tid}>
+                          {currentMonthDoc?.teams?.[tid]?.name || tid}
+                        </option>
+                      ))}
+                    </select>
+                  )}
 
-                {!isSingleLocked && (
-                  <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden bg-slate-50">
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('grid')}
-                      className={`px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                        viewMode === 'grid' ? 'bg-[#006356] text-white' : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      Equipo
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('calendar')}
-                      className={`px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                        viewMode === 'calendar' ? 'bg-[#006356] text-white' : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      Mi calendario
-                    </button>
-                  </div>
-                )}
-              </div>
+                  {!isSingleLocked && (
+                    <div className="grid grid-cols-3 w-full sm:w-auto sm:inline-flex rounded-xl border border-slate-200 p-1 bg-slate-100 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('day')}
+                        className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                          viewMode === 'day' ? 'bg-[#006356] text-white shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Por día
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('calendar')}
+                        className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                          viewMode === 'calendar' ? 'bg-[#006356] text-white shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Persona
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('grid')}
+                        className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                          viewMode === 'grid' ? 'bg-[#006356] text-white shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Tabla
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {loadingMonth && !currentTeam ? (
-              <div className="bg-white border border-[#d8e1de] rounded-2xl p-8 text-center text-xs text-slate-500">
+              <div className="bg-white border border-[#d8e1de] rounded-2xl p-8 text-center text-sm text-slate-500">
                 Cargando {formatMonthKey(selectedMonth)}...
               </div>
             ) : !currentTeam ? (
-              <div className="bg-white border border-[#d8e1de] rounded-2xl p-8 text-center text-xs text-slate-500">
+              <div className="bg-white border border-[#d8e1de] rounded-2xl p-8 text-center text-sm text-slate-500">
                 No hay turnos publicados para este mes.
               </div>
+            ) : viewMode === 'day' && !isSingleLocked ? (
+              <div className="space-y-3">
+                <div className="bg-white border border-[#d8e1de] rounded-2xl p-2.5 sm:p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <button
+                      type="button"
+                      disabled={selectedDayIdx <= 0}
+                      onClick={() => setSelectedDayIso(monthDays[selectedDayIdx - 1].iso)}
+                      className="min-h-[38px] min-w-[38px] rounded-lg border border-slate-200 bg-slate-50 font-bold disabled:opacity-35 cursor-pointer"
+                      aria-label="Día anterior"
+                    >
+                      ‹
+                    </button>
+                    <div className="text-center">
+                      <div className="text-sm font-bold text-slate-900">
+                        {selectedDayMeta
+                          ? `${selectedDayMeta.dayFull} ${selectedDayMeta.dayNum}`
+                          : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {currentTeam.name} · {formatMonthKey(selectedMonth)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={selectedDayIdx < 0 || selectedDayIdx >= monthDays.length - 1}
+                      onClick={() => setSelectedDayIso(monthDays[selectedDayIdx + 1].iso)}
+                      className="min-h-[38px] min-w-[38px] rounded-lg border border-slate-200 bg-slate-50 font-bold disabled:opacity-35 cursor-pointer"
+                      aria-label="Día siguiente"
+                    >
+                      ›
+                    </button>
+                  </div>
+
+                  <div
+                    ref={dayStripRef}
+                    className="flex items-center gap-1.5 overflow-x-auto pb-1"
+                  >
+                    {monthDays.map(d => {
+                      const active = selectedDayMeta?.iso === d.iso;
+                      const isToday = d.iso === todayIso;
+                      const hasData = Boolean(
+                        currentTeam.days?.[d.iso] && Object.keys(currentTeam.days[d.iso]).length > 0
+                      );
+                      return (
+                        <button
+                          key={d.iso}
+                          type="button"
+                          data-day-iso={d.iso}
+                          onClick={() => setSelectedDayIso(d.iso)}
+                          className={`min-w-[46px] min-h-[54px] px-2 py-1.5 rounded-xl border flex flex-col items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#006356] border-[#006356] text-white'
+                              : isToday
+                              ? 'bg-[#edf3f1] border-[#006356]/50 text-[#004d43]'
+                              : d.isWeekend
+                              ? 'bg-slate-100 border-slate-200 text-slate-700'
+                              : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <span className="text-[10px] font-medium opacity-80">{d.dayShort.slice(0, 2)}</span>
+                          <span className="text-sm font-mono-tabular font-bold leading-tight">{d.dayNum}</span>
+                          {!hasData && !active && (
+                            <span className="text-[8px] opacity-40 leading-none">·</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="bg-white border border-[#d8e1de] rounded-2xl divide-y divide-slate-100 overflow-hidden">
+                  {currentTeam.members.map(m => {
+                    const cell = selectedDayMeta
+                      ? currentTeam.days?.[selectedDayMeta.iso]?.[m.id]
+                      : undefined;
+                    const vis = cell ? getCellStyle(cell) : null;
+                    return (
+                      <div
+                        key={m.id}
+                        className="px-3.5 py-3 flex items-center justify-between gap-3 min-h-[60px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-slate-900 truncate">{m.name}</div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {m.role || 'Equipo'}
+                            {cell?.nt ? ` · ${cell.nt}` : ''}
+                          </div>
+                        </div>
+
+                        {cell && vis ? (
+                          <div
+                            className="rounded-xl border px-3 py-1.5 text-center shrink-0 min-w-[92px]"
+                            style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
+                          >
+                            <div className="text-sm font-bold leading-tight font-mono-tabular">
+                              {cell.c}
+                            </div>
+                            {!cell.a && (
+                              <div
+                                className="text-[11px] font-mono-tabular font-medium leading-tight mt-0.5"
+                                style={{ color: vis.subText }}
+                              >
+                                {cell.s}–{cell.e}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400 shrink-0">Sin publicar</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             ) : viewMode === 'calendar' || isSingleLocked ? (
-              <div className="space-y-4">
+              <div className="space-y-3.5">
                 {effectiveMember && (
-                  <div className="bg-white border border-[#d8e1de] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
+                  <div className="bg-white border border-[#d8e1de] rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
                       <div className="text-[11px] font-semibold uppercase tracking-wide text-[#006356]">
                         {currentTeam.name}
                       </div>
-                      <h2 className="text-lg font-bold text-slate-900 mt-0.5">
+                      <h2 className="text-lg font-bold text-slate-900 mt-0.5 truncate">
                         {effectiveMember.name}
                       </h2>
                       <p className="text-xs text-slate-500">
@@ -420,12 +597,12 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                       </p>
                     </div>
                     {!isSingleLocked && currentTeam.members.length > 1 && (
-                      <label className="flex items-center gap-2 text-xs">
-                        <span className="text-slate-500">Ver persona:</span>
+                      <label className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center gap-1.5 text-xs">
+                        <span className="text-slate-500 font-medium">Ver persona:</span>
                         <select
                           value={effectiveMember.id}
                           onChange={e => setSelectedMemberId(e.target.value)}
-                          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium"
+                          className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
                         >
                           {currentTeam.members.map(m => (
                             <option key={m.id} value={m.id}>
@@ -438,107 +615,177 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-                  <div className="bg-white border border-[#d8e1de] rounded-xl p-3">
-                    <div className="text-[10px] font-semibold uppercase text-slate-500">Días trab.</div>
-                    <div className="text-lg font-bold font-mono-tabular text-[#006356]">{totals.worked}</div>
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="bg-white border border-[#d8e1de] rounded-xl px-1.5 py-2.5">
+                    <div className="text-[10px] font-semibold text-slate-500">Trab.</div>
+                    <div className="text-base sm:text-lg font-bold font-mono-tabular text-[#006356]">{totals.worked}</div>
                   </div>
-                  <div className="bg-white border border-[#d8e1de] rounded-xl p-3">
-                    <div className="text-[10px] font-semibold uppercase text-slate-500">Descansos</div>
-                    <div className="text-lg font-bold font-mono-tabular text-slate-800">{totals.rest}</div>
+                  <div className="bg-white border border-[#d8e1de] rounded-xl px-1.5 py-2.5">
+                    <div className="text-[10px] font-semibold text-slate-500">Libre</div>
+                    <div className="text-base sm:text-lg font-bold font-mono-tabular text-slate-800">{totals.rest}</div>
                   </div>
-                  <div className="bg-white border border-[#d8e1de] rounded-xl p-3">
-                    <div className="text-[10px] font-semibold uppercase text-slate-500">Vac / Aus</div>
-                    <div className="text-lg font-bold font-mono-tabular text-amber-700">{totals.vac}</div>
+                  <div className="bg-white border border-[#d8e1de] rounded-xl px-1.5 py-2.5">
+                    <div className="text-[10px] font-semibold text-slate-500">Vac/Aus</div>
+                    <div className="text-base sm:text-lg font-bold font-mono-tabular text-purple-700">{totals.vac}</div>
                   </div>
-                  <div className="bg-white border border-[#d8e1de] rounded-xl p-3">
-                    <div className="text-[10px] font-semibold uppercase text-slate-500">Nocturnas</div>
-                    <div className="text-lg font-bold font-mono-tabular text-slate-800">
-                      {formatHoursLabel(totals.night)}
+                  <div className="bg-white border border-[#d8e1de] rounded-xl px-1.5 py-2.5">
+                    <div className="text-[10px] font-semibold text-slate-500">Noct.</div>
+                    <div className="text-base sm:text-lg font-bold font-mono-tabular text-slate-800">
+                      {formatHoursLabel(totals.night).replace(' h', 'h')}
                     </div>
                   </div>
                 </div>
 
-                <div className="bg-white border border-[#d8e1de] rounded-2xl p-4 sm:p-5 space-y-3">
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Calendario de {formatMonthKey(selectedMonth)}
-                  </h3>
-                  <div className="grid grid-cols-7 gap-1.5 text-center text-[10px] font-bold text-slate-500">
+                <div className="bg-white border border-[#d8e1de] rounded-2xl p-2.5 sm:p-5 space-y-2">
+                  <div className="flex items-center justify-between px-1">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {formatMonthKey(selectedMonth)}
+                    </h3>
+                    <span className="text-[11px] text-slate-500">Toca un día para ver detalle</span>
+                  </div>
+                  <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center text-[10px] font-bold text-slate-500">
                     {DAYS.map(d => (
                       <div key={d.short} className="py-1">
-                        {d.short}
+                        {d.short.slice(0, 2)}
                       </div>
                     ))}
                   </div>
-                  <div className="grid grid-cols-7 gap-1.5">
+                  <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
                     {Array.from({ length: leadingBlanks }).map((_, i) => (
-                      <div key={`blank-${i}`} className="min-h-[68px] rounded-xl bg-slate-50/50" />
+                      <div key={`blank-${i}`} className="min-h-[58px] sm:min-h-[74px] rounded-lg sm:rounded-xl bg-slate-50/50" />
                     ))}
                     {monthDays.map(d => {
                       const cell = effectiveMember
                         ? currentTeam.days?.[d.iso]?.[effectiveMember.id]
                         : undefined;
                       const vis = cell ? getCellStyle(cell) : null;
+                      const isSelected = selectedDayMeta?.iso === d.iso;
+                      const isToday = d.iso === todayIso;
                       return (
-                        <div
+                        <button
                           key={d.iso}
-                          className={`min-h-[72px] rounded-xl border p-1.5 flex flex-col justify-between ${
-                            d.isWeekend ? 'bg-slate-50/90 border-slate-200' : 'bg-white border-slate-200'
+                          type="button"
+                          onClick={() => setSelectedDayIso(d.iso)}
+                          className={`min-h-[58px] sm:min-h-[74px] rounded-lg sm:rounded-xl border p-1 sm:p-1.5 flex flex-col justify-between text-left cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'ring-2 ring-[#006356] border-[#006356]'
+                              : isToday
+                              ? 'border-[#c59316] bg-[#fef9e7]/40'
+                              : d.isWeekend
+                              ? 'bg-slate-50/90 border-slate-200'
+                              : 'bg-white border-slate-200'
                           }`}
                         >
-                          <div className="text-[11px] font-mono-tabular font-bold text-slate-700">
-                            {d.dayNum}
+                          <div className="flex items-center justify-between w-full">
+                            <span className="text-[11px] font-mono-tabular font-bold text-slate-800 leading-none">
+                              {d.dayNum}
+                            </span>
+                            {cell?.nt && (
+                              <span className="text-[9px] leading-none text-slate-500">·</span>
+                            )}
                           </div>
                           {cell && vis ? (
                             <div
-                              className="rounded-lg border px-1 py-1 text-center"
+                              className="w-full rounded-md sm:rounded-lg border px-0.5 py-1 text-center"
                               style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
                             >
-                              <div className="text-[11px] font-bold leading-tight">{cell.c}</div>
+                              <div className="text-[11px] sm:text-xs font-bold leading-none font-mono-tabular">
+                                {cell.c}
+                              </div>
                               {!cell.a && (
                                 <div
-                                  className="text-[9px] font-mono-tabular leading-tight mt-0.5 hidden sm:block"
+                                  className="text-[8.5px] sm:text-[9.5px] font-mono-tabular leading-tight mt-0.5 tracking-tight"
                                   style={{ color: vis.subText }}
                                 >
-                                  {cell.s}–{cell.e}
+                                  <span className="sm:hidden">{formatCompactHours(cell.s, cell.e)}</span>
+                                  <span className="hidden sm:inline">{cell.s}–{cell.e}</span>
                                 </div>
                               )}
                             </div>
                           ) : (
                             <div className="text-[10px] text-slate-300 text-center py-1">—</div>
                           )}
-                          {cell?.nt && (
-                            <div className="text-[9px] text-slate-500 truncate mt-0.5" title={cell.nt}>
-                              {cell.nt}
-                            </div>
-                          )}
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
                 </div>
 
+                {selectedDayMeta && (
+                  <div className="bg-white border border-[#d8e1de] rounded-2xl p-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-semibold text-slate-500">
+                        Día seleccionado
+                      </div>
+                      <div className="text-sm font-bold text-slate-900">
+                        {selectedDayMeta.dayFull} {selectedDayMeta.dayNum} de {formatMonthKey(selectedMonth)}
+                      </div>
+                      {selectedMemberDayCell?.n ? (
+                        <div className="text-xs text-[#006356] font-medium mt-0.5">
+                          Horas nocturnas: {formatHoursLabel(selectedMemberDayCell.n)}
+                        </div>
+                      ) : null}
+                      {selectedMemberDayCell?.nt && (
+                        <div className="text-xs text-slate-600 mt-1 break-words">
+                          Nota: {selectedMemberDayCell.nt}
+                        </div>
+                      )}
+                    </div>
+                    {selectedMemberDayCell && selectedMemberDayVis ? (
+                      <div
+                        className="rounded-xl border px-3.5 py-2 text-center shrink-0 min-w-[96px]"
+                        style={{
+                          backgroundColor: selectedMemberDayVis.bg,
+                          borderColor: selectedMemberDayVis.border,
+                          color: selectedMemberDayVis.text,
+                        }}
+                      >
+                        <div className="text-base font-bold font-mono-tabular leading-tight">
+                          {selectedMemberDayCell.c}
+                        </div>
+                        {!selectedMemberDayCell.a ? (
+                          <div
+                            className="text-xs font-mono-tabular font-medium mt-0.5"
+                            style={{ color: selectedMemberDayVis.subText }}
+                          >
+                            {selectedMemberDayCell.s}–{selectedMemberDayCell.e}
+                          </div>
+                        ) : (
+                          <div
+                            className="text-[10px] font-medium mt-0.5"
+                            style={{ color: selectedMemberDayVis.subText }}
+                          >
+                            Ausencia / Libre
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-slate-400 shrink-0">Sin turno publicado</span>
+                    )}
+                  </div>
+                )}
+
                 {upcoming7.some(u => u.cell) && (
-                  <div className="bg-white border border-[#d8e1de] rounded-2xl p-4 sm:p-5 space-y-2.5">
+                  <div className="bg-white border border-[#d8e1de] rounded-2xl p-3.5 sm:p-5 space-y-2.5">
                     <h3 className="text-sm font-bold text-slate-900">Próximos 7 días</h3>
-                    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    <div className="divide-y divide-slate-100 sm:divide-y-0 sm:grid sm:grid-cols-2 lg:grid-cols-4 sm:gap-2">
                       {upcoming7.map(u => {
                         const vis = u.cell ? getCellStyle(u.cell) : null;
                         return (
                           <div
                             key={u.iso}
-                            className="rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                            className="py-2.5 sm:rounded-xl sm:border sm:border-slate-200 sm:px-3 flex items-center justify-between gap-2 text-xs"
                           >
                             <div>
-                              <div className="font-semibold text-slate-800">{u.dayShort}</div>
+                              <div className="font-bold text-slate-900">{u.dayFull}</div>
                               <div className="text-[11px] font-mono-tabular text-slate-500">{u.iso}</div>
                             </div>
                             {u.cell && vis ? (
                               <div
-                                className="rounded-lg border px-2 py-1 text-right"
+                                className="rounded-lg border px-2.5 py-1.5 text-center min-w-[88px]"
                                 style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
                               >
-                                <div className="font-bold text-xs">{u.cell.c}</div>
+                                <div className="font-bold text-xs font-mono-tabular">{u.cell.c}</div>
                                 {!u.cell.a && (
                                   <div
                                     className="text-[10px] font-mono-tabular"
@@ -560,28 +807,28 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
               </div>
             ) : (
               <div className="bg-white border border-[#d8e1de] rounded-2xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900">
+                <div className="px-3.5 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">
                     {currentTeam.name} · {formatMonthKey(selectedMonth)}
                   </h3>
-                  <span className="text-[11px] text-slate-500">Solo semanas publicadas</span>
+                  <span className="text-[11px] text-slate-500 whitespace-nowrap">Desliza →</span>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="min-w-full border-collapse text-[11px]">
+                  <table className="min-w-full border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200">
-                        <th className="sticky left-0 z-10 bg-slate-50 px-3 py-2 text-left font-bold text-slate-700 border-r border-slate-200 min-w-[160px]">
+                        <th className="sticky left-0 z-10 bg-slate-50 px-2.5 sm:px-3 py-2 text-left font-bold text-slate-700 border-r border-slate-200 min-w-[118px] sm:min-w-[160px]">
                           Técnico
                         </th>
                         {monthDays.map(d => (
                           <th
                             key={d.iso}
-                            className={`px-1 py-1.5 text-center font-semibold border-r border-slate-100 min-w-[34px] ${
+                            className={`px-1 py-2 text-center font-semibold border-r border-slate-100 min-w-[40px] ${
                               d.isWeekend ? 'bg-slate-100 text-slate-700' : 'text-slate-500'
                             }`}
                           >
-                            <div className="text-[9px] leading-none">{d.dayShort.slice(0, 1)}</div>
-                            <div className="font-mono-tabular mt-0.5">{d.dayNum}</div>
+                            <div className="text-[9px] leading-none">{d.dayShort.slice(0, 2)}</div>
+                            <div className="font-mono-tabular mt-0.5 text-[11px]">{d.dayNum}</div>
                           </th>
                         ))}
                       </tr>
@@ -589,9 +836,9 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                     <tbody className="divide-y divide-slate-100">
                       {currentTeam.members.map(m => (
                         <tr key={m.id} className="hover:bg-slate-50/50">
-                          <td className="sticky left-0 z-10 bg-white px-3 py-2 font-semibold text-slate-900 border-r border-slate-200 whitespace-nowrap">
-                            <div>{m.name}</div>
-                            {m.role && <div className="text-[10px] font-normal text-slate-400">{m.role}</div>}
+                          <td className="sticky left-0 z-10 bg-white px-2.5 sm:px-3 py-2 font-semibold text-slate-900 border-r border-slate-200 max-w-[140px] sm:max-w-none">
+                            <div className="truncate text-xs">{m.name}</div>
+                            {m.role && <div className="text-[10px] font-normal text-slate-400 truncate">{m.role}</div>}
                           </td>
                           {monthDays.map(d => {
                             const cell = currentTeam.days?.[d.iso]?.[m.id];
@@ -599,7 +846,7 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                             return (
                               <td
                                 key={d.iso}
-                                className={`p-0.5 text-center border-r border-slate-100 ${
+                                className={`p-1 text-center border-r border-slate-100 ${
                                   d.isWeekend ? 'bg-slate-50/70' : ''
                                 }`}
                                 title={
@@ -610,7 +857,7 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                               >
                                 {cell && vis ? (
                                   <div
-                                    className="rounded px-0.5 py-1 font-bold leading-none border"
+                                    className="rounded-md px-1 py-1.5 font-bold font-mono-tabular leading-none border text-[11px]"
                                     style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
                                   >
                                     {cell.c}

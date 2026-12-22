@@ -66,16 +66,16 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
   const currentMonday = getMondayIso();
 
   return (
-    <div className="bg-white border border-[#d8e1de] rounded-xl p-4 space-y-3 mb-5">
+    <div className="bg-white border border-[#d8e1de] rounded-xl p-3 sm:p-4 space-y-3 mb-4 sm:mb-5">
       {tab === 'cuadrante' && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 border border-slate-200 rounded-lg p-1 bg-slate-100 text-xs font-medium">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+            <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 border border-slate-200 rounded-lg p-1 bg-slate-100 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => onChangeScope('semana')}
-                className={`px-2.5 py-1 rounded whitespace-nowrap cursor-pointer ${
-                  scope === 'semana' ? 'bg-white font-semibold text-slate-900' : 'text-slate-600'
+                className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded whitespace-nowrap cursor-pointer ${
+                  scope === 'semana' ? 'bg-white font-semibold text-slate-900 shadow-xs' : 'text-slate-600'
                 }`}
               >
                 Semana
@@ -83,8 +83,8 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeScope('mes')}
-                className={`px-2.5 py-1 rounded whitespace-nowrap cursor-pointer ${
-                  scope === 'mes' ? 'bg-white font-semibold text-slate-900' : 'text-slate-600'
+                className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded whitespace-nowrap cursor-pointer ${
+                  scope === 'mes' ? 'bg-white font-semibold text-slate-900 shadow-xs' : 'text-slate-600'
                 }`}
               >
                 Mes completo
@@ -92,24 +92,26 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
             </div>
 
             {scope === 'semana' ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onSelectWeek(addDays(weekStart, -7))}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-                >
-                  Anterior
-                </button>
-                <span className="text-sm font-semibold text-slate-900 px-1 whitespace-nowrap">
-                  {weekLabel}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onSelectWeek(addDays(weekStart, 7))}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-                >
-                  Siguiente
-                </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center justify-between gap-1.5 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => onSelectWeek(addDays(weekStart, -7))}
+                    className="min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                  >
+                    ‹ Ant.
+                  </button>
+                  <span className="text-sm font-semibold text-slate-900 px-1 text-center truncate">
+                    {weekLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSelectWeek(addDays(weekStart, 7))}
+                    className="min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                  >
+                    Sig. ›
+                  </button>
+                </div>
                 <input
                   type="date"
                   value={weekStart}
@@ -118,9 +120,9 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
                       onSelectWeek(getMondayIso(new Date(`${e.target.value}T12:00:00`)));
                     }
                   }}
-                  className="border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono-tabular"
+                  className="hidden sm:block border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono-tabular"
                 />
-                <div className="flex items-center gap-1 border border-slate-200 rounded-lg p-1 bg-slate-50 text-[11px]">
+                <div className="flex items-center gap-1 border border-slate-200 rounded-lg p-1 bg-slate-50 text-[11px] overflow-x-auto max-w-full">
                   {[
                     { offset: 0, label: 'Hoy' },
                     { offset: 7, label: '+1 sem' },
@@ -131,7 +133,7 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
                       key={item.offset}
                       type="button"
                       onClick={() => onSelectWeek(addDays(currentMonday, item.offset))}
-                      className={`px-2 py-0.5 rounded whitespace-nowrap cursor-pointer ${
+                      className={`px-2.5 py-1 rounded whitespace-nowrap shrink-0 cursor-pointer ${
                         weekStart === addDays(currentMonday, item.offset)
                           ? 'bg-white font-semibold text-[#006356]'
                           : 'text-slate-600'
@@ -141,52 +143,52 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
                     </button>
                   ))}
                 </div>
-              </>
+              </div>
             ) : (
-              <>
+              <div className="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={() => onStepMonth(-1)}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                  className="min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                 >
-                  Mes anterior
+                  ‹ Ant.
                 </button>
-                <span className="text-sm font-semibold text-slate-900 px-2 whitespace-nowrap">
+                <span className="text-sm font-semibold text-slate-900 px-1 text-center truncate">
                   {monthLabel}
                 </span>
                 <button
                   type="button"
                   onClick={() => onStepMonth(1)}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                  className="min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                 >
-                  Mes siguiente
+                  Sig. ›
                 </button>
                 <button
                   type="button"
                   onClick={onResetCurrentMonth}
-                  className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                  className="hidden sm:inline-block px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                 >
                   Mes actual
                 </button>
-              </>
+              </div>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 sm:pb-0 sm:flex-wrap">
             {publishStatus && (
               <span
-                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
+                className={`text-[11px] font-semibold whitespace-nowrap shrink-0 ${
                   publishStatus === 'published'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    ? 'text-emerald-700'
                     : publishStatus === 'partial'
-                    ? 'bg-amber-50 border-amber-200 text-amber-800'
-                    : 'bg-slate-100 border-slate-200 text-slate-600'
+                    ? 'text-amber-700'
+                    : 'text-slate-500'
                 }`}
               >
                 {publishStatus === 'published'
                   ? 'Publicado'
                   : publishStatus === 'partial'
-                  ? 'Publicación parcial'
+                  ? 'Parcial'
                   : 'Borrador'}
               </span>
             )}
@@ -194,7 +196,7 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
               <button
                 type="button"
                 onClick={onTogglePublish}
-                className="px-3 py-2 text-xs font-semibold border border-[#006356]/30 bg-white text-[#006356] rounded-lg hover:bg-[#edf3f1] whitespace-nowrap cursor-pointer"
+                className="min-h-[38px] sm:min-h-0 px-3 py-2 text-xs font-semibold border border-[#006356]/30 bg-white text-[#006356] rounded-lg hover:bg-[#edf3f1] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {publishStatus === 'published'
                   ? scope === 'mes'
@@ -209,20 +211,20 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
               <button
                 type="button"
                 onClick={onToggleMyShiftsMode}
-                className={`px-3 py-2 text-xs font-semibold border rounded-lg whitespace-nowrap cursor-pointer ${
+                className={`min-h-[38px] sm:min-h-0 px-3 py-2 text-xs font-semibold border rounded-lg whitespace-nowrap shrink-0 cursor-pointer ${
                   myShiftsMode
                     ? 'border-[#006356] bg-[#006356] text-white'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                {myShiftsMode ? 'Ver tabla' : 'Mis turnos'}
+                {myShiftsMode ? 'Ver equipo' : 'Mis turnos'}
               </button>
             )}
             {!isTechnicianOnly && (
               <button
                 type="button"
                 onClick={onOpenStats}
-                className="px-3 py-2 text-xs font-medium border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                className="min-h-[38px] sm:min-h-0 px-3 py-2 text-xs font-medium border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Conteo por persona
               </button>
@@ -231,7 +233,7 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
               <button
                 type="button"
                 onClick={onOpenBalance}
-                className="px-3 py-2 text-xs font-medium border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                className="min-h-[38px] sm:min-h-0 px-3 py-2 text-xs font-medium border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Balance
               </button>
@@ -240,7 +242,7 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
               <button
                 type="button"
                 onClick={onOpenSwap}
-                className="px-3 py-2 text-xs font-medium border border-[#d6b358] bg-[#fef9e7] text-[#7a5400] rounded-lg hover:bg-[#fdf2cc] whitespace-nowrap cursor-pointer"
+                className="min-h-[38px] sm:min-h-0 px-3 py-2 text-xs font-medium border border-[#d6b358] bg-[#fef9e7] text-[#7a5400] rounded-lg hover:bg-[#fdf2cc] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Intercambiar
               </button>
@@ -249,7 +251,7 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
               <button
                 type="button"
                 onClick={onOpenPlanMonth}
-                className="px-3.5 py-2 text-xs font-semibold border border-[#006356]/35 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#dfebe7] whitespace-nowrap cursor-pointer transition-colors"
+                className="min-h-[38px] sm:min-h-0 px-3.5 py-2 text-xs font-semibold border border-[#006356]/35 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#dfebe7] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 Planificar mes y reglas
               </button>
@@ -257,9 +259,9 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
             <button
               type="button"
               onClick={onExportPdf}
-              className="px-4 py-2 text-xs font-medium bg-[#006356] text-white rounded-lg hover:bg-[#004d43] whitespace-nowrap cursor-pointer transition-colors"
+              className="min-h-[38px] sm:min-h-0 px-4 py-2 text-xs font-medium bg-[#006356] text-white rounded-lg hover:bg-[#004d43] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
-              {scope === 'mes' ? 'Imprimir mes (PDF A4)' : 'Imprimir semana (PDF A4)'}
+              {scope === 'mes' ? 'Imprimir mes (PDF)' : 'Imprimir semana (PDF)'}
             </button>
           </div>
         </div>

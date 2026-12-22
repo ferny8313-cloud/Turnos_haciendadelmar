@@ -112,6 +112,26 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
 
   const [quickMemberName, setQuickMemberName] = useState('');
   const [quickMemberRole, setQuickMemberRole] = useState('');
+  const [mobileView, setMobileView] = useState<'day' | 'table'>('day');
+  const [mobileDayIdx, setMobileDayIdx] = useState<number>(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    for (let i = 0; i < 7; i++) {
+      if (addDays(weekStart, i) === today) return i;
+    }
+    return 0;
+  });
+
+  useEffect(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    let found = -1;
+    for (let i = 0; i < 7; i++) {
+      if (addDays(weekStart, i) === today) {
+        found = i;
+        break;
+      }
+    }
+    setMobileDayIdx(prev => (found >= 0 ? found : prev >= 0 && prev <= 6 ? prev : 0));
+  }, [weekStart]);
 
   const [hoverDropKey, setHoverDropKey] = useState<string | null>(null);
   const dragSessionRef = useRef<{
@@ -270,7 +290,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
 
   return (
     <section className="space-y-3">
-      <div className="bg-white border border-[#d8e1de] rounded-xl px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white border border-[#d8e1de] rounded-xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-mono-tabular text-[#6e8f89]">#{teamIndex + 1}</span>
           <h2 className="text-base font-bold text-slate-900">{team.name}</h2>
@@ -611,6 +631,187 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
           </form>
         </aside>
 
+        <div className="space-y-3 min-w-0">
+          <div className="md:hidden grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setMobileView('day')}
+              className={`min-h-[38px] rounded-lg cursor-pointer ${
+                mobileView === 'day' ? 'bg-[#006356] text-white shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              Por día
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileView('table')}
+              className={`min-h-[38px] rounded-lg cursor-pointer ${
+                mobileView === 'table' ? 'bg-[#006356] text-white shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              Tabla completa
+            </button>
+          </div>
+
+          {mobileView === 'day' && (
+            <div className="md:hidden space-y-2.5">
+              <div className="bg-white border border-[#d8e1de] rounded-xl p-2 grid grid-cols-7 gap-1">
+                {DAYS.map((d, i) => {
+                  const dateNum = addDays(weekStart, i).slice(8);
+                  const active = mobileDayIdx === i;
+                  const isToday = addDays(weekStart, i) === new Date().toISOString().slice(0, 10);
+                  return (
+                    <button
+                      key={d.key}
+                      type="button"
+                      onClick={() => setMobileDayIdx(i)}
+                      className={`min-h-[50px] rounded-lg border flex flex-col items-center justify-center cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#006356] border-[#006356] text-white'
+                          : isToday
+                          ? 'bg-[#edf3f1] border-[#006356]/50 text-[#004d43]'
+                          : i >= 5
+                          ? 'bg-slate-50 border-slate-200 text-slate-700'
+                          : 'bg-white border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <span className="text-[10px] font-medium opacity-80">{d.short.slice(0, 2)}</span>
+                      <span className="text-sm font-mono-tabular font-bold leading-tight">{dateNum}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="bg-white border border-[#d8e1de] rounded-xl divide-y divide-slate-100 overflow-hidden">
+                <div className="px-3.5 py-2.5 bg-[#006356] text-white flex items-center justify-between text-xs font-semibold">
+                  <span>
+                    {DAYS[mobileDayIdx]?.full} {addDays(weekStart, mobileDayIdx).slice(8)}
+                  </span>
+                  <span className="text-emerald-100/90 font-normal">
+                    {readOnly ? 'Solo lectura' : 'Toca para editar'}
+                  </span>
+                </div>
+
+                {filteredMembers.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    No hay personas activas para mostrar.
+                  </div>
+                ) : (
+                  filteredMembers.map(member => {
+                    const mEntries = ws.entries.filter(e => e.memberId === member.id);
+                    const cellEntries = mEntries.filter(e => e.dayIndex === mobileDayIdx);
+                    const workTotal = mEntries.filter(e => {
+                      const s = shiftMap.get(e.shiftTypeId);
+                      return s ? !isAbsenceShift(s) : true;
+                    }).length;
+                    const maxW = member.maxWeeklyShifts || 5;
+                    const isPiscinero = isPiscineroMember(member);
+
+                    return (
+                      <button
+                        key={member.id}
+                        type="button"
+                        onClick={() => {
+                          if (readOnly) {
+                            onOpenMemberStats(member.id);
+                            return;
+                          }
+                          if (isTeamShiftSelected && activeShiftId) {
+                            if (activeShiftId === '__ERASER__') {
+                              cellEntries.forEach(item => onDeleteEntry(item.id));
+                            } else {
+                              onSetMemberDayShift(mobileDayIdx, activeShiftId, member);
+                            }
+                            return;
+                          }
+                          onOpenCellPicker(member.id, mobileDayIdx);
+                        }}
+                        className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left min-h-[64px] hover:bg-slate-50 cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className={`text-sm font-bold truncate ${isPiscinero ? 'text-sky-800 italic' : 'text-slate-900'}`}>
+                            {member.name}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500">
+                            {member.role && <span>{member.role}</span>}
+                            <span className={`font-mono-tabular font-semibold ${workTotal > maxW ? 'text-rose-700' : 'text-slate-600'}`}>
+                              · {workTotal}/{maxW} sem.
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          {cellEntries.length === 0 ? (
+                            <span className="px-3 py-2 rounded-lg border border-dashed border-slate-300 text-xs text-slate-400">
+                              {readOnly ? 'Sin turno' : '+ Asignar'}
+                            </span>
+                          ) : (
+                            cellEntries.map(e => {
+                              const sh = shiftMap.get(e.shiftTypeId);
+                              const vis = getShiftVisualStyle(sh);
+                              const isAbs = sh ? isAbsenceShift(sh) : false;
+                              const extraH = Math.max(0, Number(e.extraHours || 0));
+                              return (
+                                <div key={e.id} className="flex flex-col items-end gap-0.5">
+                                  <div
+                                    className="rounded-xl border px-3 py-1.5 text-center min-w-[96px]"
+                                    style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
+                                  >
+                                    <div className="text-sm font-bold font-mono-tabular leading-tight">
+                                      {sh ? sh.code : '?'}
+                                    </div>
+                                    {sh && !isAbs && (
+                                      <div
+                                        className="text-[11px] font-mono-tabular font-medium leading-tight mt-0.5"
+                                        style={{ color: vis.subText }}
+                                      >
+                                        {sh.startTime}–{sh.endTime}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {(extraH > 0 || (e.note || '').trim()) && (
+                                    <span className="text-[10px] font-medium text-[#7c5800] max-w-[140px] truncate">
+                                      {extraH > 0 ? `+${formatHoursLabel(extraH)} ext.` : ''}
+                                      {extraH > 0 && (e.note || '').trim() ? ' · ' : ''}
+                                      {(e.note || '').trim()}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+
+                <div className="px-3.5 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-semibold text-slate-600 mr-1">Cobertura:</span>
+                  {workShifts
+                    .map(sh => ({
+                      sh,
+                      count: ws.entries.filter(e => e.dayIndex === mobileDayIdx && e.shiftTypeId === sh.id).length,
+                    }))
+                    .filter(x => x.count > 0)
+                    .map(({ sh, count }) => {
+                      const vis = getShiftVisualStyle(sh);
+                      return (
+                        <span
+                          key={sh.id}
+                          className="px-2 py-0.5 rounded border font-mono-tabular font-bold"
+                          style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
+                        >
+                          {sh.code}: {count}
+                        </span>
+                      );
+                    })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className={mobileView === 'day' ? 'hidden md:block' : 'block'}>
         <ZoomableGridWrapper minWidth={820}>
           <table className="w-full min-w-[820px] border-collapse">
             <thead>
@@ -965,6 +1166,8 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
             </tfoot>
           </table>
         </ZoomableGridWrapper>
+          </div>
+        </div>
       </div>
     </section>
   );

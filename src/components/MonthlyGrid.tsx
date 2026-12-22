@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MonthPickerState, ScheduleEntry, ShiftType, Team, TeamMember, TeamWorkspace } from '../types';
 import {
   applyOverrides,
@@ -84,6 +84,10 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
   const [qRole, setQRole] = useState('');
   const [showSsttSummary, setShowSsttSummary] = useState(true);
   const [loadingJan2027, setLoadingJan2027] = useState(false);
+  const [mobileView, setMobileView] = useState<'day' | 'person' | 'table'>('day');
+  const [mobileDayIso, setMobileDayIso] = useState('');
+  const [mobilePersonId, setMobilePersonId] = useState('');
+  const mobileDayStripRef = useRef<HTMLDivElement>(null);
 
   const activeMembers = sortTeamMembers(ws.teamMembers.filter(m => m.active));
   const distinctRoles = Array.from(
@@ -143,6 +147,37 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
       });
     });
   });
+
+  const inMonthDaysList = monthDays.filter(d => d.inMonth);
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  useEffect(() => {
+    if (inMonthDaysList.length === 0) return;
+    setMobileDayIso(prev => {
+      if (prev && inMonthDaysList.some(d => d.iso === prev)) return prev;
+      if (inMonthDaysList.some(d => d.iso === todayIso)) return todayIso;
+      return inMonthDaysList[0].iso;
+    });
+  }, [monthLabel, inMonthDaysList.length]);
+
+  useEffect(() => {
+    if (filteredMembers.length === 0) return;
+    setMobilePersonId(prev =>
+      prev && filteredMembers.some(m => m.id === prev) ? prev : filteredMembers[0].id
+    );
+  }, [filteredMembers]);
+
+  useEffect(() => {
+    if (!mobileDayIso || !mobileDayStripRef.current) return;
+    const el = mobileDayStripRef.current.querySelector(`[data-mday-iso="${mobileDayIso}"]`) as HTMLElement | null;
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [mobileDayIso, mobileView]);
+
+  const activeMobileDay = inMonthDaysList.find(d => d.iso === mobileDayIso) || inMonthDaysList[0];
+  const activeMobileDayIdx = activeMobileDay ? inMonthDaysList.findIndex(d => d.iso === activeMobileDay.iso) : -1;
+  const activeMobilePerson = filteredMembers.find(m => m.id === mobilePersonId) || filteredMembers[0];
 
   const memberById = new Map(activeMembers.map(m => [m.id, m]));
 
@@ -249,7 +284,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
 
   return (
     <section className="space-y-3">
-      <div className="bg-white border border-[#d8e1de] rounded-xl px-5 py-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="bg-white border border-[#d8e1de] rounded-xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
           <div className="text-[10px] font-bold uppercase tracking-wider text-[#946800]">
             Hotel Hacienda del Mar · Meliá Collection · Departamento SS.TT.
@@ -469,6 +504,297 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
         </div>
       </div>
 
+      <div className="md:hidden grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs font-semibold">
+        <button
+          type="button"
+          onClick={() => setMobileView('day')}
+          className={`min-h-[38px] rounded-lg cursor-pointer ${
+            mobileView === 'day' ? 'bg-[#006356] text-white shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          Por día
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileView('person')}
+          className={`min-h-[38px] rounded-lg cursor-pointer ${
+            mobileView === 'person' ? 'bg-[#006356] text-white shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          Persona
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileView('table')}
+          className={`min-h-[38px] rounded-lg cursor-pointer ${
+            mobileView === 'table' ? 'bg-[#006356] text-white shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          Tabla
+        </button>
+      </div>
+
+      {mobileView === 'day' && activeMobileDay && (
+        <div className="md:hidden space-y-2.5">
+          <div className="bg-white border border-[#d8e1de] rounded-xl p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <button
+                type="button"
+                disabled={activeMobileDayIdx <= 0}
+                onClick={() => setMobileDayIso(inMonthDaysList[activeMobileDayIdx - 1].iso)}
+                className="min-h-[38px] min-w-[38px] rounded-lg border border-slate-200 bg-slate-50 font-bold disabled:opacity-35 cursor-pointer"
+              >
+                ‹
+              </button>
+              <div className="text-center">
+                <div className="text-sm font-bold text-slate-900">
+                  {activeMobileDay.fullDay} {activeMobileDay.dayNumber}
+                </div>
+                <div className="text-[11px] text-slate-500">{monthLabel}</div>
+              </div>
+              <button
+                type="button"
+                disabled={activeMobileDayIdx < 0 || activeMobileDayIdx >= inMonthDaysList.length - 1}
+                onClick={() => setMobileDayIso(inMonthDaysList[activeMobileDayIdx + 1].iso)}
+                className="min-h-[38px] min-w-[38px] rounded-lg border border-slate-200 bg-slate-50 font-bold disabled:opacity-35 cursor-pointer"
+              >
+                ›
+              </button>
+            </div>
+
+            <div ref={mobileDayStripRef} className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {inMonthDaysList.map(d => {
+                const active = d.iso === activeMobileDay.iso;
+                const isToday = d.iso === todayIso;
+                return (
+                  <button
+                    key={d.iso}
+                    type="button"
+                    data-mday-iso={d.iso}
+                    onClick={() => setMobileDayIso(d.iso)}
+                    className={`min-w-[44px] min-h-[52px] px-1.5 py-1 rounded-xl border flex flex-col items-center justify-center shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#006356] border-[#006356] text-white'
+                        : isToday
+                        ? 'bg-[#edf3f1] border-[#006356]/50 text-[#004d43]'
+                        : d.isWeekend
+                        ? 'bg-slate-100 border-slate-200 text-slate-700'
+                        : 'bg-white border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <span className="text-[10px] font-medium opacity-80">{d.shortDay}</span>
+                    <span className="text-sm font-mono-tabular font-bold leading-tight">{d.dayNumber}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#d8e1de] rounded-xl divide-y divide-slate-100 overflow-hidden">
+            {filteredMembers.map(member => {
+              const cellEntries = (teamMonthEntries[activeMobileDay.weekId] || []).filter(
+                e => e.memberId === member.id && e.dayIndex === activeMobileDay.dayIndex
+              );
+              const isPiscinero = isPiscineroMember(member);
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  onClick={() => {
+                    if (readOnly) {
+                      onOpenMemberStats(member.id);
+                      return;
+                    }
+                    if (monthShiftSelId) {
+                      if (monthShiftSelId === '__ERASER__') {
+                        cellEntries.forEach(item => onDeleteEntryFromWeek(activeMobileDay.weekId, item.id));
+                      } else {
+                        onSetMemberDayInWeek(
+                          activeMobileDay.weekStart,
+                          activeMobileDay.weekLabel,
+                          activeMobileDay.dayIndex,
+                          monthShiftSelId,
+                          member
+                        );
+                      }
+                    } else {
+                      onOpenMonthPicker({
+                        teamId: team.id,
+                        memberId: member.id,
+                        weekStart: activeMobileDay.weekStart,
+                        weekId: activeMobileDay.weekId,
+                        weekLabel: activeMobileDay.weekLabel,
+                        dayIndex: activeMobileDay.dayIndex,
+                        dayNumber: activeMobileDay.dayNumber,
+                        fullDay: activeMobileDay.fullDay,
+                        monthShort: activeMobileDay.monthShort,
+                      });
+                    }
+                  }}
+                  className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left min-h-[62px] hover:bg-slate-50 cursor-pointer"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className={`text-sm font-bold truncate ${isPiscinero ? 'text-sky-800 italic' : 'text-slate-900'}`}>
+                      {member.name}
+                    </div>
+                    {member.role && (
+                      <div className="text-[11px] text-slate-500 truncate">{member.role}</div>
+                    )}
+                  </div>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    {cellEntries.length === 0 ? (
+                      <span className="px-3 py-2 rounded-lg border border-dashed border-slate-300 text-xs text-slate-400">
+                        {readOnly ? 'Sin turno' : '+ Asignar'}
+                      </span>
+                    ) : (
+                      cellEntries.map(e => {
+                        const sh = activeMobileDay.shiftMap.get(e.shiftTypeId);
+                        const vis = getShiftVisualStyle(sh);
+                        const isAbs = sh ? isAbsenceShift(sh) : false;
+                        const extraH = Math.max(0, Number(e.extraHours || 0));
+                        return (
+                          <div key={e.id} className="flex flex-col items-end gap-0.5">
+                            <div
+                              className="rounded-xl border px-3 py-1.5 text-center min-w-[96px]"
+                              style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
+                            >
+                              <div className="text-sm font-bold font-mono-tabular leading-tight">
+                                {sh ? sh.code : '?'}
+                              </div>
+                              {sh && !isAbs && (
+                                <div
+                                  className="text-[11px] font-mono-tabular font-medium leading-tight mt-0.5"
+                                  style={{ color: vis.subText }}
+                                >
+                                  {sh.startTime}–{sh.endTime}
+                                </div>
+                              )}
+                            </div>
+                            {(extraH > 0 || (e.note || '').trim()) && (
+                              <span className="text-[10px] font-medium text-[#7c5800] max-w-[140px] truncate">
+                                {extraH > 0 ? `+${formatHoursLabel(extraH)} ext.` : ''}
+                                {extraH > 0 && (e.note || '').trim() ? ' · ' : ''}
+                                {(e.note || '').trim()}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {mobileView === 'person' && activeMobilePerson && (
+        <div className="md:hidden space-y-2.5">
+          <div className="bg-white border border-[#d8e1de] rounded-xl p-3">
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-500 font-medium">Ver calendario de:</span>
+              <select
+                value={activeMobilePerson.id}
+                onChange={e => setMobilePersonId(e.target.value)}
+                className="min-h-[42px] px-3 py-2 border border-slate-300 rounded-xl bg-white text-sm font-bold text-slate-900"
+              >
+                {filteredMembers.map(m => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}{m.role ? ` · ${m.role}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="bg-white border border-[#d8e1de] rounded-xl p-2.5 space-y-2">
+            <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-500">
+              {DAYS.map(d => (
+                <div key={d.short} className="py-1">{d.short.slice(0, 2)}</div>
+              ))}
+            </div>
+            <div className="grid grid-cols-7 gap-1">
+              {inMonthDaysList.length > 0 &&
+                Array.from({ length: inMonthDaysList[0].dayIndex }).map((_, i) => (
+                  <div key={`mb-${i}`} className="min-h-[58px] rounded-lg bg-slate-50/50" />
+                ))}
+              {inMonthDaysList.map(d => {
+                const cellEntries = (teamMonthEntries[d.weekId] || []).filter(
+                  e => e.memberId === activeMobilePerson.id && e.dayIndex === d.dayIndex
+                );
+                const firstEntry = cellEntries[0];
+                const sh = firstEntry ? d.shiftMap.get(firstEntry.shiftTypeId) : undefined;
+                const vis = sh ? getShiftVisualStyle(sh) : null;
+                const isToday = d.iso === todayIso;
+                return (
+                  <button
+                    key={d.iso}
+                    type="button"
+                    onClick={() => {
+                      if (readOnly) return;
+                      if (monthShiftSelId) {
+                        if (monthShiftSelId === '__ERASER__') {
+                          cellEntries.forEach(item => onDeleteEntryFromWeek(d.weekId, item.id));
+                        } else {
+                          onSetMemberDayInWeek(d.weekStart, d.weekLabel, d.dayIndex, monthShiftSelId, activeMobilePerson);
+                        }
+                      } else {
+                        onOpenMonthPicker({
+                          teamId: team.id,
+                          memberId: activeMobilePerson.id,
+                          weekStart: d.weekStart,
+                          weekId: d.weekId,
+                          weekLabel: d.weekLabel,
+                          dayIndex: d.dayIndex,
+                          dayNumber: d.dayNumber,
+                          fullDay: d.fullDay,
+                          monthShort: d.monthShort,
+                        });
+                      }
+                    }}
+                    className={`min-h-[58px] rounded-lg border p-1 flex flex-col justify-between text-left cursor-pointer ${
+                      isToday
+                        ? 'border-[#c59316] bg-[#fef9e7]/40'
+                        : d.isWeekend
+                        ? 'bg-slate-50/90 border-slate-200'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <span className="text-[11px] font-mono-tabular font-bold text-slate-800 leading-none">
+                      {d.dayNumber}
+                    </span>
+                    {sh && vis ? (
+                      <div
+                        className="w-full rounded-md border px-0.5 py-1 text-center"
+                        style={{ backgroundColor: vis.bg, borderColor: vis.border, color: vis.text }}
+                      >
+                        <div className="text-[11px] font-bold font-mono-tabular leading-none">
+                          {sh.code}
+                        </div>
+                        {!isAbsenceShift(sh) && (
+                          <div
+                            className="text-[8.5px] font-mono-tabular leading-tight mt-0.5 tracking-tight"
+                            style={{ color: vis.subText }}
+                          >
+                            {sh.startTime.endsWith(':00') && sh.endTime.endsWith(':00')
+                              ? `${sh.startTime.slice(0, 2)}–${sh.endTime.slice(0, 2)}`
+                              : `${sh.startTime.slice(0, 5)}`}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-slate-300 text-center py-1">—</div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className={mobileView === 'table' ? 'block' : 'hidden md:block'}>
       <ZoomableGridWrapper minWidth={showSsttSummary ? 1360 : 1120}>
         <table className={`w-full ${showSsttSummary ? 'min-w-[1360px]' : 'min-w-[1120px]'} border-collapse`}>
           <thead>
@@ -896,6 +1222,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
           </tfoot>
         </table>
       </ZoomableGridWrapper>
+      </div>
     </section>
   );
 };
