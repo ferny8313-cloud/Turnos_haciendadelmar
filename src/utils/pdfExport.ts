@@ -67,7 +67,7 @@ function drawHotelBrandHeader(
   pdfDoc.setLineWidth(0.5);
   pdfDoc.line(10, 15, 287, 15);
 
-  if (options?.includeEmblem) {
+  if (options?.includeEmblem !== false) {
     drawHotelHeaderEmblem(pdfDoc);
   }
 }
@@ -91,6 +91,14 @@ function drawHotelWatermark(pdfDoc: jsPDF) {
     pdfDoc.addImage(HOTEL_LOGO_WATERMARK_PNG, 'PNG', x, y, wmW, wmH, undefined, 'FAST');
   } catch {
     // Ignore image errors so PDF export always completes
+  }
+}
+
+function applyHotelWatermarkAllPages(pdfDoc: jsPDF) {
+  const totalPages = pdfDoc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    pdfDoc.setPage(p);
+    drawHotelWatermark(pdfDoc);
   }
 }
 
@@ -379,9 +387,9 @@ export function exportSchedulePdf({
           }
         },
       });
-      drawHotelWatermark(pdfDoc);
     });
 
+    applyHotelWatermarkAllPages(pdfDoc);
     pdfDoc.save(`planning-mensual-${monthLabel.toLowerCase().replace(/\s+/g, '-')}.pdf`);
     return;
   }
@@ -548,7 +556,6 @@ export function exportSchedulePdf({
         }
       },
     });
-    drawHotelWatermark(pdfDoc);
 
     if (members.length > 0 && effShifts.length > 0) {
       const lastY = (pdfDoc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 120;
@@ -588,6 +595,7 @@ export function exportSchedulePdf({
     }
   });
 
+  applyHotelWatermarkAllPages(pdfDoc);
   pdfDoc.save(`planning-${weekStart}.pdf`);
 }
 
@@ -618,6 +626,7 @@ export function exportNightControlPdf(params: {
 
   drawHotelBrandHeader(pdfDoc, `${team.name.toUpperCase()} — CONTROL DE HORAS NOCTURNAS (22:00 - 06:00)`, {
     titleFontSize: 12.6,
+    includeEmblem: true,
   });
 
   pdfDoc.setFont('helvetica', 'normal');
@@ -701,6 +710,7 @@ export function exportNightControlPdf(params: {
     },
   });
 
+  applyHotelWatermarkAllPages(pdfDoc);
   pdfDoc.save(`nocturnidad-${team.name.toLowerCase().replace(/\s+/g, '-')}-${monthLabel.toLowerCase().replace(/\s+/g, '-')}.pdf`);
 }
 
@@ -720,6 +730,7 @@ export function exportAccountingPdf(params: {
 
   drawHotelBrandHeader(pdfDoc, `${team.name.toUpperCase()} — REGISTRO CONTABLE DE HORAS ${year}`, {
     titleFontSize: 12.6,
+    includeEmblem: true,
   });
 
   let currentY = 18.5;
@@ -728,7 +739,11 @@ export function exportAccountingPdf(params: {
   ledgers.forEach((item, idx) => {
     if (idx > 0 && currentY > 135) {
       pdfDoc.addPage('a4', 'landscape');
-      currentY = 14;
+      drawHotelBrandHeader(pdfDoc, `${team.name.toUpperCase()} — REGISTRO CONTABLE DE HORAS ${year}`, {
+        titleFontSize: 12.6,
+        includeEmblem: true,
+      });
+      currentY = 18.5;
     }
 
     const head = [[
@@ -784,6 +799,7 @@ export function exportAccountingPdf(params: {
     currentY = lastY + 6;
   });
 
+  applyHotelWatermarkAllPages(pdfDoc);
   pdfDoc.save(`contabilidad-horas-${team.name.toLowerCase().replace(/\s+/g, '-')}-${year}.pdf`);
 }
 
