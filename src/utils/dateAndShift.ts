@@ -43,7 +43,7 @@ export const DEFAULT_ABSENCE_SHIFTS: ShiftType[] = [
 ];
 
 export const DEFAULT_SHIFTS: ShiftType[] = [
-  { id: 'turno_manana', name: 'Mañana', code: 'M', startTime: '08:00', endTime: '16:00', color: '#DBEAFE', minStaff: 2, maxStaff: 4, sortOrder: 1, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'turno_manana', name: 'Mañana', code: 'M', startTime: '08:00', endTime: '16:00', color: '#2563EB', minStaff: 2, maxStaff: 4, sortOrder: 1, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'turno_tarde', name: 'Tarde', code: 'T', startTime: '16:00', endTime: '00:00', color: '#4ADE80', minStaff: 2, maxStaff: 4, sortOrder: 2, active: true, hasNightHours: true, nightStartTime: '22:00', nightEndTime: '06:00', nightHours: 2 },
   { id: 'turno_noche', name: 'Noche', code: 'N', startTime: '00:00', endTime: '08:00', color: '#1E1B4B', minStaff: 1, maxStaff: 2, sortOrder: 3, active: true, hasNightHours: true, nightStartTime: '22:00', nightEndTime: '06:00', nightHours: 6 },
   ...DEFAULT_ABSENCE_SHIFTS,
@@ -57,7 +57,7 @@ export const PISCINA_SHIFT_IDS = [
 ];
 
 export const SSTT_WORK_SHIFTS: ShiftType[] = [
-  { id: 'turno_manana', name: 'Mañana SSTT', code: 'M', startTime: '08:00', endTime: '16:00', color: '#DBEAFE', minStaff: 2, maxStaff: 6, sortOrder: 1, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'turno_manana', name: 'Mañana SSTT', code: 'M', startTime: '08:00', endTime: '16:00', color: '#2563EB', minStaff: 2, maxStaff: 6, sortOrder: 1, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'turno_tarde', name: 'Tarde SSTT', code: 'T', startTime: '16:00', endTime: '00:00', color: '#4ADE80', minStaff: 1, maxStaff: 4, sortOrder: 2, active: true, hasNightHours: true, nightStartTime: '22:00', nightEndTime: '06:00', nightHours: 2 },
   { id: 'turno_guardia', name: 'Guardia SSTT', code: 'G', startTime: '08:00', endTime: '16:00', color: '#CCFBF1', minStaff: 0, maxStaff: 2, sortOrder: 3, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'turno_m81', name: 'Mañana Pisos', code: 'M81', startTime: '08:00', endTime: '16:00', color: '#FDE047', minStaff: 0, maxStaff: 3, sortOrder: 4, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
@@ -66,7 +66,7 @@ export const SSTT_WORK_SHIFTS: ShiftType[] = [
   { id: 'turno_t82', name: 'Tarde Zonas', code: 'T82', startTime: '16:00', endTime: '00:00', color: '#4ADE80', minStaff: 0, maxStaff: 3, sortOrder: 7, active: true, hasNightHours: true, nightStartTime: '22:00', nightEndTime: '06:00', nightHours: 2 },
   { id: 'turno_mt', name: 'Refuerzo MT', code: 'MT', startTime: '11:00', endTime: '19:00', color: '#FFEDD5', minStaff: 0, maxStaff: 3, sortOrder: 8, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'turno_noche', name: 'Noche', code: 'N', startTime: '00:00', endTime: '08:00', color: '#1E1B4B', minStaff: 0, maxStaff: 2, sortOrder: 9, active: true, hasNightHours: true, nightStartTime: '22:00', nightEndTime: '06:00', nightHours: 6 },
-  { id: 'turno_piscina_m', name: 'Piscina Mañana', code: 'M', startTime: '08:00', endTime: '16:00', color: '#CFFAFE', minStaff: 0, maxStaff: 2, sortOrder: 10, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'turno_piscina_m', name: 'Piscina Mañana', code: 'M', startTime: '08:00', endTime: '16:00', color: '#22D3EE', minStaff: 0, maxStaff: 2, sortOrder: 10, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'turno_piscina_mt', name: 'Piscina MT', code: 'MT', startTime: '09:00', endTime: '17:00', color: '#CCFBF1', minStaff: 0, maxStaff: 2, sortOrder: 11, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'turno_piscina_t', name: 'Piscina Tarde', code: 'T', startTime: '13:00', endTime: '21:00', color: '#4ADE80', minStaff: 0, maxStaff: 2, sortOrder: 12, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'turno_m6', name: 'Piscina M6', code: 'M6', startTime: '06:00', endTime: '14:00', color: '#E0E7FF', minStaff: 0, maxStaff: 2, sortOrder: 13, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
@@ -557,10 +557,10 @@ export function getShiftVisualStyle(shift?: ShiftType | null): ShiftVisualStyle 
 
   // Otros turnos SSTT / Piscina y estados diferenciados
   if (id === 'turno_manana' || (code === 'M' && !nameNorm.includes('piscina'))) {
-    return buildShiftStyle('#DBEAFE', '#1E40AF', '#3B82F6', '#93C5FD');
+    return buildShiftStyle('#2563EB', '#FFFFFF', '#DBEAFE', '#1D4ED8');
   }
   if (id === 'turno_piscina_m' || (code === 'M' && nameNorm.includes('piscina'))) {
-    return buildShiftStyle('#CFFAFE', '#155E75', '#0891B2', '#67E8F9');
+    return buildShiftStyle('#22D3EE', '#083344', '#0E7490', '#06B6D4');
   }
   if (id === 'turno_m6' || code === 'M6') {
     return buildShiftStyle('#E0E7FF', '#3730A3', '#4F46E5', '#A5B4FC');
@@ -620,7 +620,7 @@ export function getRoleBadgeStyle(role?: string) {
     .trim();
   if (!norm) return ROLE_PALETTES[0];
   if (/(piscin)/.test(norm)) return ROLE_PALETTES[1];
-  if (/(encarg|jefe|resp|coord|superv|direc)/.test(norm)) return ROLE_PALETTES[0];
+  if (/(encarg|jefe|resp|coord|superv|direc)/.test(norm)) return ROLE_PALETTES[3];
   if (/(tecnic|oficial|espec|maestr)/.test(norm)) return ROLE_PALETTES[5];
   if (/(aux|ayud|oper|peon|apoyo)/.test(norm)) return ROLE_PALETTES[2];
   if (/(cond|chofer|repart|logist|carret)/.test(norm)) return ROLE_PALETTES[3];
@@ -726,6 +726,16 @@ export function isPiscineroMember(member?: TeamMember | null): boolean {
     return true;
   }
   return false;
+}
+
+export function isLeaderMember(member?: { role?: string | null } | null): boolean {
+  if (!member) return false;
+  const roleNorm = String(member.role || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  return /(responsable|encargad|jefe|jefa|coord|superv|direc)/.test(roleNorm);
 }
 
 export function getAllowedShiftsForMember(member: TeamMember, workShifts: ShiftType[]): ShiftType[] {

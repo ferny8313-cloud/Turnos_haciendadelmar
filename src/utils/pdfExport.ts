@@ -9,6 +9,7 @@ import {
   formatHoursLabel,
   getShiftVisualStyle,
   isAbsenceShift,
+  isLeaderMember,
   MonthWeekRow,
   sortTeamMembers,
 } from './dateAndShift';
@@ -98,7 +99,10 @@ export function exportSchedulePdf({
       const members = sortTeamMembers((ws.teamMembers || []).filter(m => m.active));
       const head = [['Persona', ...mDays.map(d => `${d.shortDay}\n${d.dayNumber}`), 'Trab.', 'Noct.']];
       const cellShiftRefs: Array<Array<ShiftType | null>> = [];
+      const leaderRowFlags: boolean[] = [];
       const mRows = members.map(member => {
+        const isLeader = isLeaderMember(member);
+        leaderRowFlags.push(isLeader);
         const rowRefs: Array<ShiftType | null> = [];
         let workC = 0;
         let nightH = 0;
@@ -124,7 +128,8 @@ export function exportSchedulePdf({
             .join('/');
         });
         cellShiftRefs.push(rowRefs);
-        const label = member.role ? `${member.name} (${member.role})` : member.name;
+        const baseLabel = member.role ? `${member.name} (${member.role})` : member.name;
+        const label = isLeader ? `[JEFE] ${baseLabel}` : baseLabel;
         return [label, ...cells, String(workC), nightH > 0 ? formatHoursLabel(nightH) : '—'];
       });
 
@@ -171,17 +176,40 @@ export function exportSchedulePdf({
               data.cell.styles.textColor = [244, 210, 106];
             }
           }
-          if (data.section === 'body' && data.column.index >= 1 && data.column.index <= dCount) {
-            const sh = cellShiftRefs[data.row.index]?.[data.column.index - 1];
-            if (sh) {
-              const vis = getShiftVisualStyle(sh);
-              data.cell.styles.textColor = vis.textRgb;
-              data.cell.styles.fillColor = vis.bgRgb;
+          if (data.section === 'body') {
+            const isLeader = Boolean(leaderRowFlags[data.row.index]);
+            if (isLeader && (data.column.index === 0 || data.column.index > dCount)) {
+              data.cell.styles.fillColor = [254, 243, 199];
+              data.cell.styles.textColor = [120, 53, 15];
               data.cell.styles.fontStyle = 'bold';
-            } else {
-              const md = mDays[data.column.index - 1];
-              if (md && !md.inMonth) data.cell.styles.fillColor = [241, 245, 249];
-              else if (md && (md.dayIndex === 5 || md.dayIndex === 6)) data.cell.styles.fillColor = [248, 250, 252];
+            }
+            if (data.column.index >= 1 && data.column.index <= dCount) {
+              const sh = cellShiftRefs[data.row.index]?.[data.column.index - 1];
+              if (sh) {
+                const vis = getShiftVisualStyle(sh);
+                data.cell.styles.textColor = vis.textRgb;
+                data.cell.styles.fillColor = vis.bgRgb;
+                data.cell.styles.fontStyle = 'bold';
+              } else if (isLeader) {
+                data.cell.styles.fillColor = [254, 243, 199];
+              } else {
+                const md = mDays[data.column.index - 1];
+                if (md && !md.inMonth) data.cell.styles.fillColor = [241, 245, 249];
+                else if (md && (md.dayIndex === 5 || md.dayIndex === 6)) data.cell.styles.fillColor = [248, 250, 252];
+              }
+            }
+          }
+        },
+        didDrawCell: data => {
+          if (data.section === 'body' && leaderRowFlags[data.row.index]) {
+            const { x, y, width, height } = data.cell;
+            pdfDoc.setDrawColor(197, 147, 22);
+            pdfDoc.setLineWidth(0.7);
+            pdfDoc.line(x, y, x + width, y);
+            pdfDoc.line(x, y + height, x + width, y + height);
+            if (data.column.index === 0) {
+              pdfDoc.setFillColor(197, 147, 22);
+              pdfDoc.rect(x, y, 1.5, height, 'F');
             }
           }
         },
@@ -227,7 +255,10 @@ export function exportSchedulePdf({
 
     const head = [['Persona', ...DAYS.map((d, i) => `${d.short} ${addDays(weekStart, i).slice(8)}`), 'Trab.']];
     const cellColors: Array<Array<ShiftType | null>> = [];
+    const weeklyLeaderFlags: boolean[] = [];
     const memberRows = members.map(member => {
+      const isLeader = isLeaderMember(member);
+      weeklyLeaderFlags.push(isLeader);
       let workCount = 0;
       const rowColors: Array<ShiftType | null> = [];
       const dayCells = DAYS.map((_, dIdx) => {
@@ -248,7 +279,8 @@ export function exportSchedulePdf({
           .join('/');
       });
       cellColors.push(rowColors);
-      const label = member.role ? `${member.name} (${member.role})` : member.name;
+      const baseLabel = member.role ? `${member.name} (${member.role})` : member.name;
+      const label = isLeader ? `[JEFE] ${baseLabel}` : baseLabel;
       return [label, ...dayCells, `${workCount}/${member.maxWeeklyShifts || 5}`];
     });
     const coverageRow = [
@@ -295,13 +327,36 @@ export function exportSchedulePdf({
       },
       didParseCell: data => {
         if (data.section === 'head' && data.column.index === 0) data.cell.styles.halign = 'left';
-        if (data.section === 'body' && data.column.index >= 1 && data.column.index <= 7 && data.row.index < memberRows.length) {
-          const sh = cellColors[data.row.index]?.[data.column.index - 1];
-          if (sh) {
-            const vis = getShiftVisualStyle(sh);
-            data.cell.styles.textColor = vis.textRgb;
-            data.cell.styles.fillColor = vis.bgRgb;
+        if (data.section === 'body' && data.row.index < memberRows.length) {
+          const isLeader = Boolean(weeklyLeaderFlags[data.row.index]);
+          if (isLeader && (data.column.index === 0 || data.column.index === 8)) {
+            data.cell.styles.fillColor = [254, 243, 199];
+            data.cell.styles.textColor = [120, 53, 15];
             data.cell.styles.fontStyle = 'bold';
+          }
+          if (data.column.index >= 1 && data.column.index <= 7) {
+            const sh = cellColors[data.row.index]?.[data.column.index - 1];
+            if (sh) {
+              const vis = getShiftVisualStyle(sh);
+              data.cell.styles.textColor = vis.textRgb;
+              data.cell.styles.fillColor = vis.bgRgb;
+              data.cell.styles.fontStyle = 'bold';
+            } else if (isLeader) {
+              data.cell.styles.fillColor = [254, 243, 199];
+            }
+          }
+        }
+      },
+      didDrawCell: data => {
+        if (data.section === 'body' && data.row.index < memberRows.length && weeklyLeaderFlags[data.row.index]) {
+          const { x, y, width, height } = data.cell;
+          pdfDoc.setDrawColor(197, 147, 22);
+          pdfDoc.setLineWidth(0.75);
+          pdfDoc.line(x, y, x + width, y);
+          pdfDoc.line(x, y + height, x + width, y + height);
+          if (data.column.index === 0) {
+            pdfDoc.setFillColor(197, 147, 22);
+            pdfDoc.rect(x, y, 1.8, height, 'F');
           }
         }
       },

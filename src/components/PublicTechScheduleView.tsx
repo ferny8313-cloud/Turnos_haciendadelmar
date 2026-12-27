@@ -13,6 +13,7 @@ import {
   formatHoursLabel,
   FULL_MONTHS,
   getShiftVisualStyle,
+  isLeaderMember,
   parseIsoDate,
 } from '../utils/dateAndShift';
 
@@ -57,7 +58,10 @@ function getCellStyle(cell: PublicTechDayCell): {
   const upper = String(cell.c || '').trim().toUpperCase();
   const safeHex = HEX_COLOR_RE.test(cell.col) ? cell.col : '#006356';
   const normalizedCode = upper === 'DL' ? 'D' : upper;
-  const isPiscinaMorning = normalizedCode === 'M' && safeHex.toUpperCase() === '#CFFAFE';
+  const upperHex = safeHex.toUpperCase();
+  const isPiscinaMorning =
+    normalizedCode === 'M' &&
+    (upperHex === '#CFFAFE' || upperHex === '#22D3EE' || upperHex === '#06B6D4');
   const vis = getShiftVisualStyle({
     id: isPiscinaMorning ? 'turno_piscina_m' : cell.a ? 'estado_custom' : 'turno_custom',
     ownerId: '',
@@ -543,14 +547,27 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                       ? currentTeam.days?.[selectedDayMeta.iso]?.[m.id]
                       : undefined;
                     const vis = cell ? getCellStyle(cell) : null;
+                    const isLeader = isLeaderMember(m);
                     return (
                       <div
                         key={m.id}
-                        className="px-3.5 py-3 flex items-center justify-between gap-3 min-h-[60px]"
+                        className={`px-3.5 py-3 flex items-center justify-between gap-3 min-h-[60px] ${
+                          isLeader
+                            ? 'bg-[#fef3c7]/80 border-l-4 border-l-[#c59316] border-y border-y-[#c59316]/55'
+                            : ''
+                        }`}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-bold text-slate-900 truncate">{m.name}</div>
-                          <div className="text-[11px] text-slate-500 truncate">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`text-sm font-bold truncate ${
+                                isLeader ? 'text-[#451a03]' : 'text-slate-900'
+                              }`}
+                            >
+                              {m.name}
+                            </span>
+                          </div>
+                          <div className={`text-[11px] truncate ${isLeader ? 'text-[#78350f]' : 'text-slate-500'}`}>
                             {m.role || 'Equipo'}
                             {cell?.nt ? ` · ${cell.nt}` : ''}
                           </div>
@@ -584,15 +601,27 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
             ) : viewMode === 'calendar' || isSingleLocked ? (
               <div className="space-y-3.5">
                 {effectiveMember && (
-                  <div className="bg-white border border-[#d8e1de] rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div
+                    className={`border rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 ${
+                      isLeaderMember(effectiveMember)
+                        ? 'bg-[#fef3c7]/65 border-[#c59316]/60 border-l-4 border-l-[#c59316]'
+                        : 'bg-white border-[#d8e1de]'
+                    }`}
+                  >
                     <div className="min-w-0">
                       <div className="text-[11px] font-semibold uppercase tracking-wide text-[#006356]">
                         {currentTeam.name}
                       </div>
-                      <h2 className="text-lg font-bold text-slate-900 mt-0.5 truncate">
-                        {effectiveMember.name}
-                      </h2>
-                      <p className="text-xs text-slate-500">
+                      <div className="flex items-center gap-2 mt-0.5 min-w-0">
+                        <h2
+                          className={`text-lg font-bold truncate ${
+                            isLeaderMember(effectiveMember) ? 'text-[#451a03]' : 'text-slate-900'
+                          }`}
+                        >
+                          {effectiveMember.name}
+                        </h2>
+                      </div>
+                      <p className={`text-xs ${isLeaderMember(effectiveMember) ? 'text-[#78350f]' : 'text-slate-500'}`}>
                         {effectiveMember.role || 'Equipo'} · {formatMonthKey(selectedMonth)}
                       </p>
                     </div>
@@ -834,11 +863,36 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {currentTeam.members.map(m => (
-                        <tr key={m.id} className="hover:bg-slate-50/50">
-                          <td className="sticky left-0 z-10 bg-white px-2.5 sm:px-3 py-2 font-semibold text-slate-900 border-r border-slate-200 max-w-[140px] sm:max-w-none">
-                            <div className="truncate text-xs">{m.name}</div>
-                            {m.role && <div className="text-[10px] font-normal text-slate-400 truncate">{m.role}</div>}
+                      {currentTeam.members.map(m => {
+                        const isLeader = isLeaderMember(m);
+                        return (
+                        <tr
+                          key={m.id}
+                          className={
+                            isLeader
+                              ? 'bg-[#fef3c7]/80 hover:bg-[#fde68a]/65 border-y-2 border-[#c59316]/75'
+                              : 'hover:bg-slate-50/50'
+                          }
+                        >
+                          <td
+                            className={`sticky left-0 z-10 px-2.5 sm:px-3 py-2 font-semibold max-w-[140px] sm:max-w-none ${
+                              isLeader
+                                ? 'bg-[#fef3c7] text-[#451a03] border-l-4 border-l-[#c59316] border-r border-r-[#c59316]/45'
+                                : 'bg-white text-slate-900 border-r border-slate-200'
+                            }`}
+                          >
+                            <div className={`truncate text-xs ${isLeader ? 'font-bold' : ''}`}>
+                              {m.name}
+                            </div>
+                            {m.role && (
+                              <div
+                                className={`text-[10px] truncate ${
+                                  isLeader ? 'font-semibold text-[#78350f]' : 'font-normal text-slate-400'
+                                }`}
+                              >
+                                {m.role}
+                              </div>
+                            )}
                           </td>
                           {monthDays.map(d => {
                             const cell = currentTeam.days?.[d.iso]?.[m.id];
@@ -846,8 +900,14 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                             return (
                               <td
                                 key={d.iso}
-                                className={`p-1 text-center border-r border-slate-100 ${
-                                  d.isWeekend ? 'bg-slate-50/70' : ''
+                                className={`p-1 text-center ${
+                                  isLeader
+                                    ? d.isWeekend
+                                      ? 'bg-[#fde68a]/45 border-r border-[#c59316]/30'
+                                      : 'border-r border-[#c59316]/30'
+                                    : d.isWeekend
+                                    ? 'bg-slate-50/70 border-r border-slate-100'
+                                    : 'border-r border-slate-100'
                                 }`}
                                 title={
                                   cell
@@ -869,7 +929,8 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
                             );
                           })}
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

@@ -19,6 +19,7 @@ import {
   formatHoursLabel,
   getShiftVisualStyle,
   isAbsenceShift,
+  isLeaderMember,
   isPiscineroMember,
   sortTeamMembers,
 } from '../utils/dateAndShift';
@@ -706,6 +707,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                     }).length;
                     const maxW = member.maxWeeklyShifts || 5;
                     const isPiscinero = isPiscineroMember(member);
+                    const isLeader = isLeaderMember(member);
 
                     return (
                       <button
@@ -726,15 +728,29 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                           }
                           onOpenCellPicker(member.id, mobileDayIdx);
                         }}
-                        className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left min-h-[64px] hover:bg-slate-50 cursor-pointer"
+                        className={`w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left min-h-[64px] cursor-pointer ${
+                          isLeader
+                            ? 'bg-[#fef3c7]/75 border-l-4 border-l-[#c59316] border-y border-y-[#c59316]/50 hover:bg-[#fde68a]/65'
+                            : 'hover:bg-slate-50'
+                        }`}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className={`text-sm font-bold truncate ${isPiscinero ? 'text-sky-800 italic' : 'text-slate-900'}`}>
-                            {member.name}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`text-sm font-bold truncate ${
+                                isLeader
+                                  ? 'text-[#451a03]'
+                                  : isPiscinero
+                                  ? 'text-sky-800 italic'
+                                  : 'text-slate-900'
+                              }`}
+                            >
+                              {member.name}
+                            </span>
                           </div>
-                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500">
+                          <div className={`flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] ${isLeader ? 'text-[#78350f]' : 'text-slate-500'}`}>
                             {member.role && <span>{member.role}</span>}
-                            <span className={`font-mono-tabular font-semibold ${workTotal > maxW ? 'text-rose-700' : 'text-slate-600'}`}>
+                            <span className={`font-mono-tabular font-semibold ${workTotal > maxW ? 'text-rose-700' : isLeader ? 'text-[#78350f]' : 'text-slate-600'}`}>
                               · {workTotal}/{maxW} sem.
                             </span>
                           </div>
@@ -868,8 +884,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                   );
                   const maxW = member.maxWeeklyShifts || 5;
                   const isPiscinero = isPiscineroMember(member);
-                  const roleNorm = String(member.role || '').toLowerCase();
-                  const isResponsable = roleNorm.includes('responsable') || roleNorm.includes('encargad');
+                  const isResponsable = isLeaderMember(member);
                   const showPoolHeader =
                     roleFilter === 'all' &&
                     !sortMode &&
@@ -890,17 +905,21 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                         </tr>
                       )}
                       <tr
-                        className={`align-middle hover:bg-[#edf3f1]/45 ${
-                          isResponsable ? 'bg-[#e8f5ee]/55' : isPiscinero ? 'bg-cyan-50/15' : ''
+                        className={`align-middle ${
+                          isResponsable
+                            ? 'bg-[#fef3c7]/80 hover:bg-[#fde68a]/65 border-y-2 border-[#c59316]/75'
+                            : isPiscinero
+                            ? 'bg-cyan-50/15 hover:bg-[#edf3f1]/45'
+                            : 'hover:bg-[#edf3f1]/45'
                         }`}
                       >
                       <td
-                        className={`sticky left-0 z-10 px-3 py-2.5 border-r border-slate-200 text-left ${
+                        className={`sticky left-0 z-10 px-3 py-2.5 text-left ${
                           isResponsable
-                            ? 'bg-[#e8f5ee]'
+                            ? 'bg-[#fef3c7] border-l-4 border-l-[#c59316] border-r border-r-[#c59316]/45'
                             : isPiscinero
-                            ? 'bg-cyan-50/60'
-                            : 'bg-[#f6f8f7]'
+                            ? 'bg-cyan-50/60 border-r border-slate-200'
+                            : 'bg-[#f6f8f7] border-r border-slate-200'
                         }`}
                       >
                         <div className="flex items-center gap-1.5">
@@ -929,12 +948,18 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                             onClick={() => onOpenMemberStats(member.id)}
                             className="min-w-0 flex-1 text-left group cursor-pointer"
                           >
-                            <div
-                              className={`text-xs font-semibold group-hover:text-[#006356] truncate ${
-                                isPiscinero ? 'text-sky-800 italic' : 'text-slate-900'
-                              }`}
-                            >
-                              {member.name}
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span
+                                className={`text-xs font-semibold group-hover:text-[#006356] truncate ${
+                                  isResponsable
+                                    ? 'text-[#451a03] font-bold'
+                                    : isPiscinero
+                                    ? 'text-sky-800 italic'
+                                    : 'text-slate-900'
+                                }`}
+                              >
+                                {member.name}
+                              </span>
                             </div>
                             {member.role ? (
                               <div className="mt-0.5">
@@ -972,9 +997,9 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                 onOpenCellPicker(member.id, idx);
                               }
                             }}
-                            className={`p-1.5 border-r border-slate-200 text-center align-middle ${
-                              readOnly ? '' : 'cursor-pointer'
-                            } ${!readOnly && canTarget ? 'hover:bg-[#edf3f1]/60' : ''} ${
+                            className={`p-1.5 text-center align-middle ${
+                              isResponsable ? 'border-r border-[#c59316]/30' : 'border-r border-slate-200'
+                            } ${readOnly ? '' : 'cursor-pointer'} ${!readOnly && canTarget ? 'hover:bg-[#edf3f1]/60' : ''} ${
                               !readOnly && isHover ? 'ring-2 ring-[#006356] bg-[#edf3f1]' : ''
                             }`}
                           >
@@ -1103,7 +1128,11 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
 
                       <td
                         className={`px-2 py-2.5 text-center font-mono-tabular text-xs font-semibold ${
-                          workTotal > maxW ? 'text-rose-700 bg-rose-50/70' : 'text-slate-700'
+                          workTotal > maxW
+                            ? 'text-rose-700 bg-rose-50/70'
+                            : isResponsable
+                            ? 'text-[#78350f]'
+                            : 'text-slate-700'
                         }`}
                       >
                         <div>

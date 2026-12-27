@@ -8,6 +8,7 @@ import {
   formatHoursLabel,
   getShiftVisualStyle,
   isAbsenceShift,
+  isLeaderMember,
   isPiscinaShift,
   isPiscineroMember,
   MONTHS,
@@ -605,6 +606,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                 e => e.memberId === member.id && e.dayIndex === activeMobileDay.dayIndex
               );
               const isPiscinero = isPiscineroMember(member);
+              const isLeader = isLeaderMember(member);
               return (
                 <button
                   key={member.id}
@@ -640,14 +642,30 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                       });
                     }
                   }}
-                  className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left min-h-[62px] hover:bg-slate-50 cursor-pointer"
+                  className={`w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left min-h-[62px] cursor-pointer ${
+                    isLeader
+                      ? 'bg-[#fef3c7]/75 border-l-4 border-l-[#c59316] border-y border-y-[#c59316]/50 hover:bg-[#fde68a]/65'
+                      : 'hover:bg-slate-50'
+                  }`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className={`text-sm font-bold truncate ${isPiscinero ? 'text-sky-800 italic' : 'text-slate-900'}`}>
-                      {member.name}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`text-sm font-bold truncate ${
+                          isLeader
+                            ? 'text-[#451a03]'
+                            : isPiscinero
+                            ? 'text-sky-800 italic'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {member.name}
+                      </span>
                     </div>
                     {member.role && (
-                      <div className="text-[11px] text-slate-500 truncate">{member.role}</div>
+                      <div className={`text-[11px] truncate ${isLeader ? 'text-[#78350f]' : 'text-slate-500'}`}>
+                        {member.role}
+                      </div>
                     )}
                   </div>
                   <div className="flex flex-col items-end gap-1 shrink-0">
@@ -890,6 +908,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                 let vacCount = 0;
                 let apCount = 0;
                 let aiCount = 0;
+                const isResponsable = isLeaderMember(member);
 
                 const dayCells = monthDays.map(d => {
                   const wEntries = teamMonthEntries[d.weekId] || [];
@@ -938,10 +957,22 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                           });
                         }
                       }}
-                      className={`p-0.5 border-r border-slate-200 text-center align-middle ${
-                        readOnly ? '' : 'cursor-pointer hover:bg-[#edf3f1]/60'
-                      } ${d.isWeekStartBoundary ? 'border-l-2 border-l-[#b9ccc7]' : ''} ${
-                        !d.inMonth ? 'bg-slate-100/60' : d.isWeekend ? 'bg-slate-50/70' : ''
+                      className={`p-0.5 text-center align-middle ${
+                        isResponsable ? 'border-r border-[#c59316]/30' : 'border-r border-slate-200'
+                      } ${readOnly ? '' : 'cursor-pointer hover:bg-[#edf3f1]/60'} ${
+                        d.isWeekStartBoundary ? 'border-l-2 border-l-[#b9ccc7]' : ''
+                      } ${
+                        isResponsable
+                          ? !d.inMonth
+                            ? 'bg-[#fde68a]/40'
+                            : d.isWeekend
+                            ? 'bg-[#fde68a]/50'
+                            : ''
+                          : !d.inMonth
+                          ? 'bg-slate-100/60'
+                          : d.isWeekend
+                          ? 'bg-slate-50/70'
+                          : ''
                       }`}
                     >
                       {cellEntries.length === 0 ? (
@@ -1017,8 +1048,6 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                 const bolsaVac = typeof member.vacationAllowance === 'number' ? member.vacationAllowance : 30;
                 const vacRest = Math.max(0, bolsaVac - vacCount);
                 const isPiscinero = isPiscineroMember(member);
-                const roleNorm = String(member.role || '').toLowerCase();
-                const isResponsable = roleNorm.includes('responsable') || roleNorm.includes('encargad');
                 const showPoolHeader =
                   roleFilter === 'all' &&
                   !sortMode &&
@@ -1039,17 +1068,21 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                       </tr>
                     )}
                     <tr
-                      className={`hover:bg-[#edf3f1]/45 ${
-                        isResponsable ? 'bg-[#e8f5ee]/55' : isPiscinero ? 'bg-cyan-50/15' : ''
+                      className={`${
+                        isResponsable
+                          ? 'bg-[#fef3c7]/80 hover:bg-[#fde68a]/65 border-y-2 border-[#c59316]/75'
+                          : isPiscinero
+                          ? 'bg-cyan-50/15 hover:bg-[#edf3f1]/45'
+                          : 'hover:bg-[#edf3f1]/45'
                       }`}
                     >
                     <td
-                      className={`sticky left-0 z-10 px-3 py-2 border-r border-slate-200 text-left ${
+                      className={`sticky left-0 z-10 px-3 py-2 text-left ${
                         isResponsable
-                          ? 'bg-[#e8f5ee]'
+                          ? 'bg-[#fef3c7] border-l-4 border-l-[#c59316] border-r border-r-[#c59316]/45'
                           : isPiscinero
-                          ? 'bg-cyan-50/60'
-                          : 'bg-[#f6f8f7]'
+                          ? 'bg-cyan-50/60 border-r border-slate-200'
+                          : 'bg-[#f6f8f7] border-r border-slate-200'
                       }`}
                     >
                       <div className="flex items-center gap-1.5">
@@ -1080,7 +1113,11 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                         >
                           <div
                             className={`text-xs font-semibold group-hover:text-[#006356] truncate ${
-                              isPiscinero ? 'text-sky-800 italic' : 'text-slate-900'
+                              isResponsable
+                                ? 'text-[#451a03] font-bold'
+                                : isPiscinero
+                                ? 'text-sky-800 italic'
+                                : 'text-slate-900'
                             }`}
                           >
                             {member.name}
