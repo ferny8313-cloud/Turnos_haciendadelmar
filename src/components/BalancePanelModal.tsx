@@ -104,7 +104,8 @@ export const BalancePanelModal: React.FC<BalancePanelModalProps> = ({
 
         row.workedDays += 1;
         if (isWknd) row.weekendDays += 1;
-        row.nightHours += computeShiftNightHours(sh);
+        const member = active.find(m => m.id === e.memberId);
+        row.nightHours += computeShiftNightHours(sh, member);
 
         if (code === 'M81') row.m81Count += 1;
         else if (code === 'M82') row.m82Count += 1;

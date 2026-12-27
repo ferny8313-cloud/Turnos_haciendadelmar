@@ -343,8 +343,8 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
     <section className="space-y-4">
       <div className="bg-white border border-[#d8e1de] rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="text-[10px] font-bold uppercase tracking-wider text-[#946800]">
-            Hotel Hacienda del Mar · Meliá Collection · Plan Anual de Ausencias
+          <div className="font-hotel-brand text-[12px] tracking-wide text-[#946800]">
+            <span className="text-[#006356]">Hotel Hacienda del Mar</span> · Meliá Collection · Plan Anual de Ausencias
           </div>
           <h2 className="text-base font-bold text-slate-900">
             Vacaciones anuales ({year}) · {team.name}

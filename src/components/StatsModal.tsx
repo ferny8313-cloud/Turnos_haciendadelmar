@@ -109,7 +109,7 @@ export const StatsModal: React.FC<StatsModalProps> = ({
 
     const abs = isAbsenceShift(shift);
     const dur = abs ? 0 : computeShiftDurationHours(shift.startTime, shift.endTime);
-    const night = computeShiftNightHours(shift);
+    const night = computeShiftNightHours(shift, member);
 
     if (!abs) {
       workedCount += 1;

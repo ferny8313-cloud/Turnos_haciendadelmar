@@ -6,6 +6,7 @@ import {
   FULL_MONTHS,
   getShiftVisualStyle,
   isAbsenceShift,
+  isPiscinaShift,
   normalizeCodeKey,
   parseIsoDate,
   sortTeamMembers,
@@ -280,7 +281,13 @@ export function autoMatchShiftCode(rawCode: string, shiftTypes: ShiftType[]): st
   const clean = normalizeCodeKey(rawCode);
   if (!clean) return null;
 
-  const active = shiftTypes.filter(s => s.active);
+  const active = shiftTypes
+    .filter(s => s.active)
+    .sort((a, b) => {
+      const poolDiff = Number(isPiscinaShift(a)) - Number(isPiscinaShift(b));
+      if (poolDiff !== 0) return poolDiff;
+      return (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+    });
   const byCode = new Map<string, ShiftType>();
   const byId = new Map<string, ShiftType>();
   shiftTypes.forEach(s => {

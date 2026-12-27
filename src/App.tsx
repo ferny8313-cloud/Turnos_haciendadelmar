@@ -120,6 +120,7 @@ import {
   MONTH_KEYS,
   parseIsoDate,
   parseOverrides,
+  resolveMemberShiftId,
   sanitizeId,
   shiftHourString,
   sortTeamMembers,
@@ -971,8 +972,20 @@ function TurnosProApp() {
             const seedKey = `${uid}::${team.id}`;
             if (!isReadOnly && !seededAbsencesRef.current.has(seedKey) && shifts.length > 0) {
               const missing = DEFAULT_ABSENCE_SHIFTS.filter(abs => !shifts.some(s => s.id === abs.id));
+              const legacyRenames = shifts.filter(
+                s =>
+                  (s.id === 'turno_m81' &&
+                    (s.name === 'Mañana Pisos' || s.name === 'Guardia Habitaciones')) ||
+                  (s.id === 'turno_m82' &&
+                    (s.name === 'Mañana Habitaciones' || s.name === 'Guardia Zonas Comunes (ZZCC)'))
+              );
+              const missingNightShifts = shifts.filter(s => {
+                if (isAbsenceShift(s)) return false;
+                const ov = computeNightOverlapHours(s.startTime, s.endTime, '22:00', '06:00');
+                return ov > 0 && (!s.hasNightHours || Number(s.nightHours || 0) <= 0);
+              });
               seededAbsencesRef.current.add(seedKey);
-              if (missing.length > 0) {
+              if (missing.length > 0 || legacyRenames.length > 0 || missingNightShifts.length > 0) {
                 const batch = writeBatch(db);
                 missing.forEach(m => {
                   batch.set(teamSubDoc(uid, team.id, 'shiftTypes', m.id), {
@@ -980,9 +993,62 @@ function TurnosProApp() {
                     ownerId: uid,
                   });
                 });
+                legacyRenames.forEach(s => {
+                  const newName =
+                    s.id === 'turno_m81'
+                      ? 'Guardia Habitaciones · Ext. 31533'
+                      : 'Guardia ZZCC · Ext. 31532';
+                  batch.set(
+                    teamSubDoc(uid, team.id, 'shiftTypes', s.id),
+                    { ...s, ownerId: uid, name: newName },
+                    { merge: true }
+                  );
+                });
+                missingNightShifts.forEach(s => {
+                  const ov = computeNightOverlapHours(s.startTime, s.endTime, '22:00', '06:00');
+                  batch.set(
+                    teamSubDoc(uid, team.id, 'shiftTypes', s.id),
+                    {
+                      hasNightHours: true,
+                      nightStartTime: '22:00',
+                      nightEndTime: '06:00',
+                      nightHours: ov,
+                    },
+                    { merge: true }
+                  );
+                });
                 batch.commit().catch(err => handleFirestoreError(err, OperationType.WRITE, shiftPath));
               }
             }
+
+            const displayShifts = shifts.map(s => {
+              let next = s;
+              if (
+                s.id === 'turno_m81' &&
+                (s.name === 'Mañana Pisos' || s.name === 'Guardia Habitaciones')
+              ) {
+                next = { ...next, name: 'Guardia Habitaciones · Ext. 31533' };
+              }
+              if (
+                s.id === 'turno_m82' &&
+                (s.name === 'Mañana Habitaciones' || s.name === 'Guardia Zonas Comunes (ZZCC)')
+              ) {
+                next = { ...next, name: 'Guardia ZZCC · Ext. 31532' };
+              }
+              if (!isAbsenceShift(next)) {
+                const ov = computeNightOverlapHours(next.startTime, next.endTime, '22:00', '06:00');
+                if (ov > 0 && (!next.hasNightHours || Number(next.nightHours || 0) <= 0)) {
+                  next = {
+                    ...next,
+                    hasNightHours: true,
+                    nightStartTime: '22:00',
+                    nightEndTime: '06:00',
+                    nightHours: ov,
+                  };
+                }
+              }
+              return next;
+            });
 
             setWorkspaces(prev => {
               const curr = prev[team.id] || {
@@ -991,7 +1057,7 @@ function TurnosProApp() {
                 schedules: [],
                 entries: [],
               };
-              return { ...prev, [team.id]: { ...curr, shiftTypes: shifts } };
+              return { ...prev, [team.id]: { ...curr, shiftTypes: displayShifts } };
             });
           },
           onListenerError(shiftPath)
@@ -2116,6 +2182,51 @@ function TurnosProApp() {
     }
   };
 
+  const repairMisassignedPoolShiftsInMonth = async (teamId: string) => {
+    if (!user || !isAppOwner || isReadOnly) return;
+    const ws = workspaces[teamId];
+    if (!ws) return;
+    const shiftIds = new Set(ws.shiftTypes.map(s => s.id));
+    const memberById = new Map(ws.teamMembers.map(m => [m.id, m]));
+    const teamMonth = monthEntries[teamId] || {};
+
+    const updates: Array<{ weekId: string; entryId: string; nextShiftId: string }> = [];
+    monthRows.forEach(row => {
+      const entries = teamMonth[row.weekId] || [];
+      const inMonthDays = new Set(row.dates.filter(d => d.inMonth).map(d => d.dayIndex));
+      entries.forEach(e => {
+        if (!inMonthDays.has(Number(e.dayIndex))) return;
+        const member = memberById.get(e.memberId);
+        if (!member || isPiscineroMember(member)) return;
+        const resolved = resolveMemberShiftId(e.shiftTypeId, member);
+        if (resolved !== e.shiftTypeId && shiftIds.has(resolved)) {
+          updates.push({ weekId: row.weekId, entryId: e.id, nextShiftId: resolved });
+        }
+      });
+    });
+
+    if (updates.length === 0) return;
+
+    const CHUNK = 400;
+    for (let i = 0; i < updates.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      updates.slice(i, i + CHUNK).forEach(u => {
+        batch.set(
+          entryDoc(user.uid, teamId, u.weekId, u.entryId),
+          { shiftTypeId: u.nextShiftId },
+          { merge: true }
+        );
+      });
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, entriesColPath(user.uid, teamId, updates[i].weekId));
+        return;
+      }
+    }
+    setEntriesMutationTick(t => t + 1);
+  };
+
   const loadSsttShifts = async (teamId: string) => {
     if (!user || isReadOnly) return;
     if (user.isLocalDemo) {
@@ -2384,7 +2495,11 @@ function TurnosProApp() {
         const mon = getMondayIso(dt);
         const wId = weekIdFromMonday(mon);
         const dayIdx = (dt.getDay() + 6) % 7;
-        const cleanShiftId = sanitizeId(item.shiftTypeId);
+        const availableShiftIds = new Set(ws.shiftTypes.map(s => s.id));
+        const resolvedShiftId = resolveMemberShiftId(item.shiftTypeId, member);
+        const cleanShiftId = sanitizeId(
+          availableShiftIds.has(resolvedShiftId) ? resolvedShiftId : item.shiftTypeId
+        );
         const cleanMemberId = sanitizeId(member.id);
         const entryId = sanitizeId(`xl_${cleanMemberId}_${item.iso}`);
         if (!weekDaysMap.has(mon)) weekDaysMap.set(mon, new Set<number>());
@@ -4604,7 +4719,7 @@ function TurnosProApp() {
       <div className="min-h-screen bg-[#f6f8f7] flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white border border-[#d8e1de] rounded-2xl overflow-hidden shadow-xs">
           <div className="bg-[#006356] border-b-2 border-[#c59316] px-6 py-4 text-white">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#f3cf6b]">
+            <div className="font-hotel-brand text-[12.5px] tracking-wide text-[#f3cf6b]">
               Hotel Hacienda del Mar · Meliá Collection
             </div>
             <h1 className="text-xl font-bold font-display tracking-tight mt-0.5">TurnosPro</h1>
@@ -4674,7 +4789,7 @@ function TurnosProApp() {
       <div className="min-h-screen bg-[#f6f8f7] flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white border border-[#d8e1de] rounded-2xl overflow-hidden shadow-xs">
           <div className="bg-[#006356] border-b-2 border-[#c59316] px-6 py-4 text-white">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#f3cf6b]">
+            <div className="font-hotel-brand text-[12.5px] tracking-wide text-[#f3cf6b]">
               Hotel Hacienda del Mar · Meliá Collection
             </div>
             <h1 className="text-xl font-bold font-display tracking-tight mt-0.5">
@@ -4991,6 +5106,7 @@ function TurnosProApp() {
             onStepMonth={stepMonth}
             onResetCurrentMonth={resetCurrentMonth}
             onEnableTardeNightHours={() => enableTardeNightHours(activeTeam.id)}
+            onRepairPoolShifts={isAppOwner ? () => repairMisassignedPoolShiftsInMonth(activeTeam.id) : undefined}
             onOpenMonthPicker={picker => {
               if (!isReadOnly) setMonthPicker(picker);
             }}

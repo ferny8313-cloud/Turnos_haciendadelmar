@@ -289,8 +289,8 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
     <section className="space-y-3">
       <div className="bg-white border border-[#d8e1de] rounded-xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-[#946800]">
-            Hotel Hacienda del Mar · Meliá Collection · Departamento SS.TT.
+          <div className="font-hotel-brand text-[12px] tracking-wide text-[#946800]">
+            <span className="text-[#006356]">Hotel Hacienda del Mar</span> · Meliá Collection · Departamento SSTT
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-mono-tabular text-[#6e8f89]">#{teamIndex + 1}</span>
@@ -928,7 +928,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                         if (code === 'AP' || code === 'P' || sh.id === 'estado_asuntos') apCount += 1;
                         if (code === 'AI' || sh.id === 'estado_ai') aiCount += 1;
                       }
-                      nightHours += computeShiftNightHours(sh);
+                      nightHours += computeShiftNightHours(sh, member);
                     });
                   }
 
@@ -1063,7 +1063,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                           colSpan={monthDays.length + 1 + extraColsCount}
                           className="sticky left-0 z-10 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-900"
                         >
-                          Servicio Piscina · Rotación independiente (M 8–16, MT 9–17, T 13–21, M6 6–14)
+                          Servicio Piscina
                         </td>
                       </tr>
                     )}

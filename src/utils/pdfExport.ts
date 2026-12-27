@@ -2,17 +2,164 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { ScheduleEntry, ScheduleScope, ShiftType, Team, TeamWorkspace } from '../types';
 import {
+  HOTEL_EMBLEM_HEADER_PNG,
+  HOTEL_LOGO_WATERMARK_PNG,
+} from '../assets/hotelLogoData';
+import { MARCELLUS_REGULAR_TTF_BASE64 } from '../assets/hotelFontData';
+import {
   addDays,
   applyOverrides,
   computeShiftNightHours,
   DAYS,
   formatHoursLabel,
   getShiftVisualStyle,
+  hexToRgbArr,
   isAbsenceShift,
   isLeaderMember,
+  isPiscineroMember,
   MonthWeekRow,
   sortTeamMembers,
 } from './dateAndShift';
+
+const registeredBrandFontDocs = new WeakSet<jsPDF>();
+
+function registerHotelBrandFont(pdfDoc: jsPDF): boolean {
+  if (registeredBrandFontDocs.has(pdfDoc)) return true;
+  try {
+    pdfDoc.addFileToVFS('Marcellus-Regular.ttf', MARCELLUS_REGULAR_TTF_BASE64);
+    pdfDoc.addFont('Marcellus-Regular.ttf', 'Marcellus', 'normal');
+    registeredBrandFontDocs.add(pdfDoc);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function drawHotelBrandHeader(
+  pdfDoc: jsPDF,
+  titleText: string,
+  options?: { titleFontSize?: number; includeEmblem?: boolean }
+) {
+  const hasBrandFont = registerHotelBrandFont(pdfDoc);
+  const brandFont = hasBrandFont ? 'Marcellus' : 'helvetica';
+  const brandStyle = hasBrandFont ? 'normal' : 'bold';
+
+  const hotelName = 'Hotel Hacienda del Mar';
+  const brandSuffix = '  ·  Meliá Collection  ·  Departamento SSTT';
+
+  pdfDoc.setFont(brandFont, brandStyle);
+  pdfDoc.setFontSize(10.6);
+  pdfDoc.setTextColor(0, 99, 86);
+  pdfDoc.text(hotelName, 10, 8.2);
+  const hotelNameW = pdfDoc.getTextWidth(hotelName);
+
+  pdfDoc.setFont(brandFont, brandStyle);
+  pdfDoc.setFontSize(8.8);
+  pdfDoc.setTextColor(148, 104, 0);
+  pdfDoc.text(brandSuffix, 10 + hotelNameW, 8.2);
+
+  pdfDoc.setFont('helvetica', 'bold');
+  pdfDoc.setFontSize(options?.titleFontSize ?? 12.8);
+  pdfDoc.setTextColor(0, 99, 86);
+  pdfDoc.text(titleText, 10, 13.5);
+
+  pdfDoc.setDrawColor(197, 147, 22);
+  pdfDoc.setLineWidth(0.5);
+  pdfDoc.line(10, 15, 287, 15);
+
+  if (options?.includeEmblem) {
+    drawHotelHeaderEmblem(pdfDoc);
+  }
+}
+
+function drawHotelHeaderEmblem(pdfDoc: jsPDF) {
+  try {
+    // 555 x 497 aspect ratio -> 12.5mm x 11.2mm right-aligned above gold rule at y=15
+    pdfDoc.addImage(HOTEL_EMBLEM_HEADER_PNG, 'PNG', 274.5, 2.5, 12.5, 11.2, undefined, 'FAST');
+  } catch {
+    // Ignore image errors so PDF export always completes
+  }
+}
+
+function drawHotelWatermark(pdfDoc: jsPDF) {
+  try {
+    // 559 x 695 aspect ratio -> centered subtle transparent watermark (7.5% baked alpha)
+    const wmW = 104;
+    const wmH = Number(((wmW * 695) / 559).toFixed(2));
+    const x = (297 - wmW) / 2;
+    const y = (210 - wmH) / 2 + 10;
+    pdfDoc.addImage(HOTEL_LOGO_WATERMARK_PNG, 'PNG', x, y, wmW, wmH, undefined, 'FAST');
+  } catch {
+    // Ignore image errors so PDF export always completes
+  }
+}
+
+function drawColoredShiftLegend(
+  pdfDoc: jsPDF,
+  shifts: ShiftType[],
+  startX: number,
+  startY: number,
+  maxWidth: number
+): number {
+  if (!shifts.length) return startY;
+
+  const badgeH = 3.6;
+  const rowGap = 1.2;
+  const itemGap = 2.8;
+  const lineStep = badgeH + rowGap;
+  let x = startX;
+  let y = startY;
+
+  pdfDoc.setFont('helvetica', 'bold');
+  pdfDoc.setFontSize(6.6);
+  pdfDoc.setTextColor(71, 85, 105);
+  const titleText = 'CLAVES:';
+  const titleW = pdfDoc.getTextWidth(titleText);
+  pdfDoc.text(titleText, x, y + 2.55);
+  x += titleW + 2.4;
+
+  shifts.forEach(sh => {
+    const vis = getShiftVisualStyle(sh);
+    const borderRgb = hexToRgbArr(vis.border);
+    const codeText = String(sh.code || '?').trim();
+    const labelText = isAbsenceShift(sh)
+      ? sh.name
+      : `${sh.name} (${sh.startTime}-${sh.endTime})`;
+
+    pdfDoc.setFont('helvetica', 'bold');
+    pdfDoc.setFontSize(6.2);
+    const codeW = Math.max(5.8, pdfDoc.getTextWidth(codeText) + 2.4);
+
+    pdfDoc.setFont('helvetica', 'normal');
+    pdfDoc.setFontSize(6.2);
+    const labelW = pdfDoc.getTextWidth(labelText);
+
+    const itemW = codeW + 1.1 + labelW;
+    if (x > startX && x + itemW > startX + maxWidth) {
+      x = startX;
+      y += lineStep;
+    }
+
+    pdfDoc.setFillColor(vis.bgRgb[0], vis.bgRgb[1], vis.bgRgb[2]);
+    pdfDoc.setDrawColor(borderRgb[0], borderRgb[1], borderRgb[2]);
+    pdfDoc.setLineWidth(0.25);
+    pdfDoc.roundedRect(x, y, codeW, badgeH, 0.7, 0.7, 'FD');
+
+    pdfDoc.setFont('helvetica', 'bold');
+    pdfDoc.setFontSize(6.1);
+    pdfDoc.setTextColor(vis.textRgb[0], vis.textRgb[1], vis.textRgb[2]);
+    pdfDoc.text(codeText, x + codeW / 2, y + 2.5, { align: 'center' });
+
+    pdfDoc.setFont('helvetica', 'normal');
+    pdfDoc.setFontSize(6.2);
+    pdfDoc.setTextColor(51, 65, 85);
+    pdfDoc.text(labelText, x + codeW + 1.1, y + 2.5);
+
+    x += itemW + itemGap;
+  });
+
+  return y + badgeH + 2.2;
+}
 
 interface PdfExportOptions {
   scope: ScheduleScope;
@@ -72,37 +219,46 @@ export function exportSchedulePdf({
         });
       });
 
-      pdfDoc.setFont('helvetica', 'bold');
-      pdfDoc.setFontSize(8.2);
-      pdfDoc.setTextColor(197, 147, 22);
-      pdfDoc.text('HOTEL HACIENDA DEL MAR · MELIÁ COLLECTION', 10, 8.5);
-      pdfDoc.setTextColor(0, 99, 86);
-      pdfDoc.setFontSize(13);
-      pdfDoc.text(`${team.name} — Planning mensual · ${monthLabel}`, 10, 13.5);
-      pdfDoc.setDrawColor(197, 147, 22);
-      pdfDoc.setLineWidth(0.5);
-      pdfDoc.line(10, 15, 287, 15);
+      drawHotelBrandHeader(pdfDoc, `${team.name} — Planning mensual · ${monthLabel}`, {
+        titleFontSize: 12.8,
+        includeEmblem: true,
+      });
 
-      const legendText = baseActive
-        .map(s => (isAbsenceShift(s) ? `${s.code} = ${s.name}` : `${s.code} = ${s.name} (${s.startTime}-${s.endTime})`))
-        .join('  ·  ');
-      let tableStartY = 18.5;
-      if (legendText) {
-        pdfDoc.setFont('helvetica', 'normal');
-        pdfDoc.setFontSize(7.2);
-        pdfDoc.setTextColor(51, 65, 85);
-        const wrappedLegend = pdfDoc.splitTextToSize(`Claves: ${legendText}`, 277);
-        pdfDoc.text(wrappedLegend, 10, tableStartY);
-        tableStartY += wrappedLegend.length * 3.1 + 1.5;
-      }
+      const tableStartY = drawColoredShiftLegend(pdfDoc, baseActive, 10, 16.5, 277);
 
       const members = sortTeamMembers((ws.teamMembers || []).filter(m => m.active));
       const head = [['Persona', ...mDays.map(d => `${d.shortDay}\n${d.dayNumber}`), 'Trab.', 'Noct.']];
+      const dCount = Math.max(1, mDays.length);
+      const totalCols = dCount + 3;
       const cellShiftRefs: Array<Array<ShiftType | null>> = [];
-      const leaderRowFlags: boolean[] = [];
-      const mRows = members.map(member => {
+      const rowKinds: Array<'leader' | 'pool_header' | 'pool' | 'normal'> = [];
+      const bodyRows: Array<Array<string | Record<string, unknown>>> = [];
+      let poolHeaderInserted = false;
+
+      members.forEach((member, mIdx) => {
         const isLeader = isLeaderMember(member);
-        leaderRowFlags.push(isLeader);
+        const isPool = isPiscineroMember(member);
+        if (isPool && !poolHeaderInserted && mIdx > 0 && !isPiscineroMember(members[mIdx - 1])) {
+          poolHeaderInserted = true;
+          rowKinds.push('pool_header');
+          cellShiftRefs.push([]);
+          bodyRows.push([
+            {
+              content: 'SERVICIO PISCINA',
+              colSpan: totalCols,
+              styles: {
+                halign: 'left',
+                fillColor: [207, 250, 254],
+                textColor: [21, 94, 117],
+                fontStyle: 'bold',
+                fontSize: 6.1,
+                cellPadding: 1.0,
+              },
+            },
+          ]);
+        }
+
+        rowKinds.push(isLeader ? 'leader' : isPool ? 'pool' : 'normal');
         const rowRefs: Array<ShiftType | null> = [];
         let workC = 0;
         let nightH = 0;
@@ -120,7 +276,7 @@ export function exportSchedulePdf({
               const exTxt = ex > 0 ? `+${String(Math.round(ex * 100) / 100).replace('.', ',')}h` : '';
               if (sh) {
                 if (!isAbsenceShift(sh)) workC += 1;
-                nightH += computeShiftNightHours(sh);
+                nightH += computeShiftNightHours(sh, member);
                 return exTxt ? `${sh.code}\n${exTxt}` : sh.code;
               }
               return exTxt ? `?\n${exTxt}` : '?';
@@ -128,13 +284,11 @@ export function exportSchedulePdf({
             .join('/');
         });
         cellShiftRefs.push(rowRefs);
-        const baseLabel = member.role ? `${member.name} (${member.role})` : member.name;
-        const label = isLeader ? `[JEFE] ${baseLabel}` : baseLabel;
-        return [label, ...cells, String(workC), nightH > 0 ? formatHoursLabel(nightH) : '—'];
+        const label = member.role ? `${member.name} (${member.role})` : member.name;
+        bodyRows.push([label, ...cells, String(workC), nightH > 0 ? formatHoursLabel(nightH) : '—']);
       });
 
-      const body = mRows.length ? mRows : [['Sin personal activo', ...mDays.map(() => ''), '0', '—']];
-      const dCount = Math.max(1, mDays.length);
+      const body = bodyRows.length ? bodyRows : [['Sin personal activo', ...mDays.map(() => ''), '0', '—']];
       const nameW = 40;
       const totW = 11.5;
       const nW = 12.5;
@@ -150,7 +304,7 @@ export function exportSchedulePdf({
       autoTable(pdfDoc, {
         startY: tableStartY,
         head,
-        body,
+        body: body as never,
         theme: 'grid',
         tableWidth: 277,
         margin: { left: 10, right: 10, bottom: 11 },
@@ -177,11 +331,18 @@ export function exportSchedulePdf({
             }
           }
           if (data.section === 'body') {
-            const isLeader = Boolean(leaderRowFlags[data.row.index]);
+            const kind = rowKinds[data.row.index] || 'normal';
+            if (kind === 'pool_header') return;
+            const isLeader = kind === 'leader';
+            const isPool = kind === 'pool';
             if (isLeader && (data.column.index === 0 || data.column.index > dCount)) {
               data.cell.styles.fillColor = [254, 243, 199];
               data.cell.styles.textColor = [120, 53, 15];
               data.cell.styles.fontStyle = 'bold';
+            } else if (isPool && (data.column.index === 0 || data.column.index > dCount)) {
+              data.cell.styles.fillColor = [236, 254, 255];
+              data.cell.styles.textColor = [14, 116, 144];
+              data.cell.styles.fontStyle = data.column.index === 0 ? 'bolditalic' : 'bold';
             }
             if (data.column.index >= 1 && data.column.index <= dCount) {
               const sh = cellShiftRefs[data.row.index]?.[data.column.index - 1];
@@ -192,6 +353,8 @@ export function exportSchedulePdf({
                 data.cell.styles.fontStyle = 'bold';
               } else if (isLeader) {
                 data.cell.styles.fillColor = [254, 243, 199];
+              } else if (isPool) {
+                data.cell.styles.fillColor = [240, 253, 255];
               } else {
                 const md = mDays[data.column.index - 1];
                 if (md && !md.inMonth) data.cell.styles.fillColor = [241, 245, 249];
@@ -201,19 +364,22 @@ export function exportSchedulePdf({
           }
         },
         didDrawCell: data => {
-          if (data.section === 'body' && leaderRowFlags[data.row.index]) {
-            const { x, y, width, height } = data.cell;
+          if (data.section !== 'body') return;
+          const kind = rowKinds[data.row.index] || 'normal';
+          const { x, y, width, height } = data.cell;
+          if (kind === 'leader') {
             pdfDoc.setDrawColor(197, 147, 22);
-            pdfDoc.setLineWidth(0.7);
+            pdfDoc.setLineWidth(0.35);
             pdfDoc.line(x, y, x + width, y);
             pdfDoc.line(x, y + height, x + width, y + height);
-            if (data.column.index === 0) {
-              pdfDoc.setFillColor(197, 147, 22);
-              pdfDoc.rect(x, y, 1.5, height, 'F');
-            }
+          } else if (kind === 'pool_header') {
+            pdfDoc.setDrawColor(103, 232, 249);
+            pdfDoc.setLineWidth(0.35);
+            pdfDoc.line(x, y, x + width, y);
           }
         },
       });
+      drawHotelWatermark(pdfDoc);
     });
 
     pdfDoc.save(`planning-mensual-${monthLabel.toLowerCase().replace(/\s+/g, '-')}.pdf`);
@@ -232,33 +398,43 @@ export function exportSchedulePdf({
     const workShifts = effShifts.filter(s => !isAbsenceShift(s));
     const members = sortTeamMembers((ws.teamMembers || []).filter(m => m.active));
 
-    pdfDoc.setFont('helvetica', 'bold');
-    pdfDoc.setFontSize(8.2);
-    pdfDoc.setTextColor(197, 147, 22);
-    pdfDoc.text('HOTEL HACIENDA DEL MAR · MELIÁ COLLECTION', 10, 8.5);
-    pdfDoc.setTextColor(0, 99, 86);
-    pdfDoc.setFontSize(13.5);
-    pdfDoc.text(`${team.name} — Cuadrante semanal: ${weekLabel}`, 10, 13.5);
-    pdfDoc.setDrawColor(197, 147, 22);
-    pdfDoc.setLineWidth(0.5);
-    pdfDoc.line(10, 15, 287, 15);
+    drawHotelBrandHeader(pdfDoc, `${team.name} — Cuadrante semanal: ${weekLabel}`, {
+      titleFontSize: 13.2,
+      includeEmblem: true,
+    });
 
-    const legend = effShifts
-      .map(s => (isAbsenceShift(s) ? `${s.code} = ${s.name}` : `${s.code} = ${s.name} (${s.startTime}-${s.endTime})`))
-      .join('  ·  ');
-    pdfDoc.setFont('helvetica', 'normal');
-    pdfDoc.setFontSize(7.6);
-    pdfDoc.setTextColor(51, 65, 85);
-    const wrappedLegend = pdfDoc.splitTextToSize(`Claves: ${legend}`, 277);
-    pdfDoc.text(wrappedLegend, 10, 19);
-    const tableStartY = 19 + wrappedLegend.length * 3.3 + 1.8;
+    const tableStartY = drawColoredShiftLegend(pdfDoc, effShifts, 10, 16.5, 277);
 
     const head = [['Persona', ...DAYS.map((d, i) => `${d.short} ${addDays(weekStart, i).slice(8)}`), 'Trab.']];
     const cellColors: Array<Array<ShiftType | null>> = [];
-    const weeklyLeaderFlags: boolean[] = [];
-    const memberRows = members.map(member => {
+    const weeklyRowKinds: Array<'leader' | 'pool_header' | 'pool' | 'normal' | 'coverage'> = [];
+    const memberRows: Array<Array<string | Record<string, unknown>>> = [];
+    let weeklyPoolHeaderInserted = false;
+
+    members.forEach((member, mIdx) => {
       const isLeader = isLeaderMember(member);
-      weeklyLeaderFlags.push(isLeader);
+      const isPool = isPiscineroMember(member);
+      if (isPool && !weeklyPoolHeaderInserted && mIdx > 0 && !isPiscineroMember(members[mIdx - 1])) {
+        weeklyPoolHeaderInserted = true;
+        weeklyRowKinds.push('pool_header');
+        cellColors.push([]);
+        memberRows.push([
+          {
+            content: 'SERVICIO PISCINA',
+            colSpan: 9,
+            styles: {
+              halign: 'left',
+              fillColor: [207, 250, 254],
+              textColor: [21, 94, 117],
+              fontStyle: 'bold',
+              fontSize: 7.4,
+              cellPadding: 1.5,
+            },
+          },
+        ]);
+      }
+
+      weeklyRowKinds.push(isLeader ? 'leader' : isPool ? 'pool' : 'normal');
       let workCount = 0;
       const rowColors: Array<ShiftType | null> = [];
       const dayCells = DAYS.map((_, dIdx) => {
@@ -279,9 +455,8 @@ export function exportSchedulePdf({
           .join('/');
       });
       cellColors.push(rowColors);
-      const baseLabel = member.role ? `${member.name} (${member.role})` : member.name;
-      const label = isLeader ? `[JEFE] ${baseLabel}` : baseLabel;
-      return [label, ...dayCells, `${workCount}/${member.maxWeeklyShifts || 5}`];
+      const label = member.role ? `${member.name} (${member.role})` : member.name;
+      memberRows.push([label, ...dayCells, `${workCount}/${member.maxWeeklyShifts || 5}`]);
     });
     const coverageRow = [
       'Cobertura',
@@ -297,12 +472,13 @@ export function exportSchedulePdf({
       ),
       '',
     ];
+    weeklyRowKinds.push('coverage');
     const body = memberRows.length > 0 ? [...memberRows, coverageRow] : [['Sin personal', '—', '—', '—', '—', '—', '—', '—', '0/0']];
 
     autoTable(pdfDoc, {
       startY: tableStartY,
       head,
-      body,
+      body: body as never,
       theme: 'grid',
       tableWidth: 277,
       margin: { left: 10, right: 10, bottom: 12 },
@@ -327,12 +503,19 @@ export function exportSchedulePdf({
       },
       didParseCell: data => {
         if (data.section === 'head' && data.column.index === 0) data.cell.styles.halign = 'left';
-        if (data.section === 'body' && data.row.index < memberRows.length) {
-          const isLeader = Boolean(weeklyLeaderFlags[data.row.index]);
+        if (data.section === 'body') {
+          const kind = weeklyRowKinds[data.row.index] || 'normal';
+          if (kind === 'pool_header' || kind === 'coverage') return;
+          const isLeader = kind === 'leader';
+          const isPool = kind === 'pool';
           if (isLeader && (data.column.index === 0 || data.column.index === 8)) {
             data.cell.styles.fillColor = [254, 243, 199];
             data.cell.styles.textColor = [120, 53, 15];
             data.cell.styles.fontStyle = 'bold';
+          } else if (isPool && (data.column.index === 0 || data.column.index === 8)) {
+            data.cell.styles.fillColor = [236, 254, 255];
+            data.cell.styles.textColor = [14, 116, 144];
+            data.cell.styles.fontStyle = data.column.index === 0 ? 'bolditalic' : 'bold';
           }
           if (data.column.index >= 1 && data.column.index <= 7) {
             const sh = cellColors[data.row.index]?.[data.column.index - 1];
@@ -343,30 +526,35 @@ export function exportSchedulePdf({
               data.cell.styles.fontStyle = 'bold';
             } else if (isLeader) {
               data.cell.styles.fillColor = [254, 243, 199];
+            } else if (isPool) {
+              data.cell.styles.fillColor = [240, 253, 255];
             }
           }
         }
       },
       didDrawCell: data => {
-        if (data.section === 'body' && data.row.index < memberRows.length && weeklyLeaderFlags[data.row.index]) {
-          const { x, y, width, height } = data.cell;
+        if (data.section !== 'body') return;
+        const kind = weeklyRowKinds[data.row.index] || 'normal';
+        const { x, y, width, height } = data.cell;
+        if (kind === 'leader') {
           pdfDoc.setDrawColor(197, 147, 22);
-          pdfDoc.setLineWidth(0.75);
+          pdfDoc.setLineWidth(0.35);
           pdfDoc.line(x, y, x + width, y);
           pdfDoc.line(x, y + height, x + width, y + height);
-          if (data.column.index === 0) {
-            pdfDoc.setFillColor(197, 147, 22);
-            pdfDoc.rect(x, y, 1.8, height, 'F');
-          }
+        } else if (kind === 'pool_header') {
+          pdfDoc.setDrawColor(103, 232, 249);
+          pdfDoc.setLineWidth(0.35);
+          pdfDoc.line(x, y, x + width, y);
         }
       },
     });
+    drawHotelWatermark(pdfDoc);
 
     if (members.length > 0 && effShifts.length > 0) {
       const lastY = (pdfDoc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 120;
       const remH = 197 - (lastY + 4.5);
       if (remH >= 20) {
-        const incNight = effShifts.some(s => s.hasNightHours && !isAbsenceShift(s));
+        const incNight = effShifts.some(s => computeShiftNightHours(s) > 0 && !isAbsenceShift(s));
         pdfDoc.setFont('helvetica', 'bold');
         pdfDoc.setFontSize(8.5);
         pdfDoc.setTextColor(15, 23, 42);
@@ -376,7 +564,7 @@ export function exportSchedulePdf({
           const mEnts = ws.entries.filter(e => e.memberId === member.id);
           const counts = effShifts.map(s => mEnts.filter(e => e.shiftTypeId === s.id).length);
           const wTot = workShifts.reduce((a, s) => a + mEnts.filter(e => e.shiftTypeId === s.id).length, 0);
-          const nTot = mEnts.reduce((a, e) => a + computeShiftNightHours(shiftById.get(e.shiftTypeId)), 0);
+          const nTot = mEnts.reduce((a, e) => a + computeShiftNightHours(shiftById.get(e.shiftTypeId), member), 0);
           const label = member.role ? `${member.name} (${member.role})` : member.name;
           return [
             label,
@@ -428,16 +616,9 @@ export function exportNightControlPdf(params: {
   const { team, monthLabel, days, rows, dailyTotals, grandTotal } = params;
   const pdfDoc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
-  pdfDoc.setFont('helvetica', 'bold');
-  pdfDoc.setFontSize(8.2);
-  pdfDoc.setTextColor(197, 147, 22);
-  pdfDoc.text('HOTEL HACIENDA DEL MAR · MELIÁ COLLECTION', 10, 8.5);
-  pdfDoc.setTextColor(0, 99, 86);
-  pdfDoc.setFontSize(13);
-  pdfDoc.text(`${team.name.toUpperCase()} — CONTROL DE HORAS NOCTURNAS (22:00 - 06:00)`, 10, 13.5);
-  pdfDoc.setDrawColor(197, 147, 22);
-  pdfDoc.setLineWidth(0.5);
-  pdfDoc.line(10, 15, 287, 15);
+  drawHotelBrandHeader(pdfDoc, `${team.name.toUpperCase()} — CONTROL DE HORAS NOCTURNAS (22:00 - 06:00)`, {
+    titleFontSize: 12.6,
+  });
 
   pdfDoc.setFont('helvetica', 'normal');
   pdfDoc.setFontSize(8);
@@ -537,16 +718,9 @@ export function exportAccountingPdf(params: {
   const { team, year, ledgers } = params;
   const pdfDoc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
-  pdfDoc.setFont('helvetica', 'bold');
-  pdfDoc.setFontSize(8.2);
-  pdfDoc.setTextColor(197, 147, 22);
-  pdfDoc.text('HOTEL HACIENDA DEL MAR · MELIÁ COLLECTION', 10, 8.5);
-  pdfDoc.setTextColor(0, 99, 86);
-  pdfDoc.setFontSize(13);
-  pdfDoc.text(`${team.name.toUpperCase()} — REGISTRO CONTABLE DE HORAS ${year}`, 10, 13.5);
-  pdfDoc.setDrawColor(197, 147, 22);
-  pdfDoc.setLineWidth(0.5);
-  pdfDoc.line(10, 15, 287, 15);
+  drawHotelBrandHeader(pdfDoc, `${team.name.toUpperCase()} — REGISTRO CONTABLE DE HORAS ${year}`, {
+    titleFontSize: 12.6,
+  });
 
   let currentY = 18.5;
   const monthsShort = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];

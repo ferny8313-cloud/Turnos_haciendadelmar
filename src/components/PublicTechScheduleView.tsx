@@ -327,7 +327,7 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
       <div className="min-h-screen bg-[#f6f8f7] flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white border border-[#d8e1de] rounded-2xl overflow-hidden shadow-xs">
           <div className="bg-[#006356] border-b-2 border-[#c59316] px-6 py-4 text-white">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#f3cf6b]">
+            <div className="font-hotel-brand text-[12px] tracking-wide text-[#f3cf6b]">
               Hotel Hacienda del Mar · Meliá Collection
             </div>
             <h1 className="text-lg font-bold mt-0.5">TurnosPro · Vista técnico</h1>
@@ -354,7 +354,7 @@ export const PublicTechScheduleView: React.FC<PublicTechScheduleViewProps> = ({
       <header className="bg-[#006356] border-b-2 border-[#c59316] px-3.5 sm:px-6 py-3 text-white">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#f3cf6b] truncate">
+            <div className="font-hotel-brand text-[12px] tracking-wide text-[#f3cf6b] truncate">
               Hotel Hacienda del Mar · Solo lectura
             </div>
             <div className="text-base sm:text-lg font-bold leading-tight mt-0.5 truncate">

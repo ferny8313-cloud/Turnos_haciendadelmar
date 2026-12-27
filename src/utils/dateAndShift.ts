@@ -60,8 +60,8 @@ export const SSTT_WORK_SHIFTS: ShiftType[] = [
   { id: 'turno_manana', name: 'Mañana SSTT', code: 'M', startTime: '08:00', endTime: '16:00', color: '#2563EB', minStaff: 2, maxStaff: 6, sortOrder: 1, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'turno_tarde', name: 'Tarde SSTT', code: 'T', startTime: '16:00', endTime: '00:00', color: '#4ADE80', minStaff: 1, maxStaff: 4, sortOrder: 2, active: true, hasNightHours: true, nightStartTime: '22:00', nightEndTime: '06:00', nightHours: 2 },
   { id: 'turno_guardia', name: 'Guardia SSTT', code: 'G', startTime: '08:00', endTime: '16:00', color: '#CCFBF1', minStaff: 0, maxStaff: 2, sortOrder: 3, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
-  { id: 'turno_m81', name: 'Mañana Pisos', code: 'M81', startTime: '08:00', endTime: '16:00', color: '#FDE047', minStaff: 0, maxStaff: 3, sortOrder: 4, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
-  { id: 'turno_m82', name: 'Mañana Habitaciones', code: 'M82', startTime: '08:00', endTime: '16:00', color: '#FDE047', minStaff: 0, maxStaff: 3, sortOrder: 5, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'turno_m81', name: 'Guardia Habitaciones · Ext. 31533', code: 'M81', startTime: '08:00', endTime: '16:00', color: '#FDE047', minStaff: 0, maxStaff: 3, sortOrder: 4, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'turno_m82', name: 'Guardia ZZCC · Ext. 31532', code: 'M82', startTime: '08:00', endTime: '16:00', color: '#FDE047', minStaff: 0, maxStaff: 3, sortOrder: 5, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'turno_t81', name: 'Tarde Pisos', code: 'T81', startTime: '16:00', endTime: '00:00', color: '#4ADE80', minStaff: 0, maxStaff: 3, sortOrder: 6, active: true, hasNightHours: true, nightStartTime: '22:00', nightEndTime: '06:00', nightHours: 2 },
   { id: 'turno_t82', name: 'Tarde Zonas', code: 'T82', startTime: '16:00', endTime: '00:00', color: '#4ADE80', minStaff: 0, maxStaff: 3, sortOrder: 7, active: true, hasNightHours: true, nightStartTime: '22:00', nightEndTime: '06:00', nightHours: 2 },
   { id: 'turno_mt', name: 'Refuerzo MT', code: 'MT', startTime: '11:00', endTime: '19:00', color: '#FFEDD5', minStaff: 0, maxStaff: 3, sortOrder: 8, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
@@ -374,10 +374,30 @@ export function normalizeTimeInput(raw: string | null | undefined, fallback: str
   return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }
 
+function parseEndTimeMinutes(hhmm?: string): number | null {
+  if (String(hhmm || '').trim() === '24:00') return 1440;
+  return parseTimeMinutes(hhmm);
+}
+
+export function resolveMemberShiftId(shiftTypeId: string, member?: TeamMember | null): string {
+  if (!member) return shiftTypeId;
+  if (isPiscineroMember(member)) {
+    if (shiftTypeId === 'turno_tarde') return 'turno_piscina_t';
+    if (shiftTypeId === 'turno_manana') return 'turno_piscina_m';
+    if (shiftTypeId === 'turno_mt') return 'turno_piscina_mt';
+    return shiftTypeId;
+  }
+  // SSTT technician (non-piscinero): never use Piscina shifts for shared codes M / T / MT
+  if (shiftTypeId === 'turno_piscina_t') return 'turno_tarde';
+  if (shiftTypeId === 'turno_piscina_m') return 'turno_manana';
+  if (shiftTypeId === 'turno_piscina_mt') return 'turno_mt';
+  return shiftTypeId;
+}
+
 export function computeShiftDurationHours(startTime: string, endTime: string): number {
   if (startTime === '00:00' && endTime === '00:00') return 0;
   const s = parseTimeMinutes(startTime);
-  const eRaw = parseTimeMinutes(endTime);
+  const eRaw = parseEndTimeMinutes(endTime);
   if (s === null || eRaw === null) return 0;
   const e = eRaw <= s ? eRaw + 1440 : eRaw;
   return Math.round(((e - s) / 60) * 100) / 100;
@@ -391,7 +411,7 @@ export function computeNightOverlapHours(
 ): number {
   if (shiftStart === '00:00' && shiftEnd === '00:00') return 0;
   const s = parseTimeMinutes(shiftStart);
-  const eRaw = parseTimeMinutes(shiftEnd);
+  const eRaw = parseEndTimeMinutes(shiftEnd);
   const ns = parseTimeMinutes(nightStart);
   const ne = parseTimeMinutes(nightEnd);
   if (s === null || eRaw === null || ns === null || ne === null || ns === ne) return 0;
@@ -408,20 +428,50 @@ export function computeNightOverlapHours(
   return Math.round((overlap / 60) * 100) / 100;
 }
 
-export function computeShiftNightHours(shift?: ShiftType | null): number {
-  if (!shift || !shift.hasNightHours || isAbsenceShift(shift)) return 0;
-  const ns = shift.nightStartTime;
-  const ne = shift.nightEndTime;
-  if (ns === '00:00' && ne === '00:00' && typeof shift.nightHours === 'number') {
-    return Math.max(0, Math.min(24, Math.round(shift.nightHours * 100) / 100));
+export function computeShiftNightHours(shift?: ShiftType | null, member?: TeamMember | null): number {
+  if (!shift || isAbsenceShift(shift)) return 0;
+  const isPoolMember = member ? isPiscineroMember(member) : false;
+
+  // SSTT technician (non-piscinero) accidentally assigned turno_piscina_t (code T):
+  // SSTT afternoon shift is always 16:00-00:00 -> 2 night hours (22:00-06:00).
+  if (member && !isPoolMember && shift.id === 'turno_piscina_t') {
+    return 2;
   }
-  if (parseTimeMinutes(ns) !== null && parseTimeMinutes(ne) !== null) {
-    return computeNightOverlapHours(shift.startTime, shift.endTime, ns, ne);
+
+  // Respect explicit night configuration when present and non-zero
+  if (shift.hasNightHours) {
+    const ns = shift.nightStartTime;
+    const ne = shift.nightEndTime;
+    if (ns === '00:00' && ne === '00:00' && typeof shift.nightHours === 'number' && shift.nightHours > 0) {
+      return Math.max(0, Math.min(24, Math.round(shift.nightHours * 100) / 100));
+    }
+    if (
+      parseTimeMinutes(ns) !== null &&
+      parseTimeMinutes(ne) !== null &&
+      !(ns === '00:00' && ne === '00:00')
+    ) {
+      const explicitOverlap = computeNightOverlapHours(shift.startTime, shift.endTime, ns, ne);
+      if (explicitOverlap > 0) return explicitOverlap;
+    }
+    if (typeof shift.nightHours === 'number' && shift.nightHours > 0) {
+      return Math.max(0, Math.min(24, Math.round(shift.nightHours * 100) / 100));
+    }
   }
-  if (typeof shift.nightHours === 'number') {
-    return Math.max(0, Math.min(24, Math.round(shift.nightHours * 100) / 100));
+
+  // Always compute real overlap with the standard 22:00-06:00 night window
+  // so 16:00-00:00 / 16:00-24:00 afternoon shifts always count 2 h even if hasNightHours was false.
+  const realOverlap = computeNightOverlapHours(shift.startTime, shift.endTime, '22:00', '06:00');
+  if (realOverlap > 0) return realOverlap;
+
+  // Safety net: official SSTT afternoon shifts on non-piscinero staff are 16:00-00:00 (2 h night)
+  if (
+    !isPoolMember &&
+    (shift.id === 'turno_tarde' || shift.id === 'turno_t81' || shift.id === 'turno_t82')
+  ) {
+    return 2;
   }
-  return computeNightOverlapHours(shift.startTime, shift.endTime, '22:00', '06:00');
+
+  return 0;
 }
 
 export function formatHoursLabel(hours: number): string {

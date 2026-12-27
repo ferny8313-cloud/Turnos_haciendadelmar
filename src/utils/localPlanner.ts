@@ -584,7 +584,7 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
       }
     });
 
-    // Previous week telemetry strictly for SSTT pool (T, M81 Pisos, M82 Zonas comunes)
+    // Previous week telemetry strictly for SSTT pool (T, M81 Habitaciones, M82 Zonas Comunes ZZCC)
     const prevSatT = new Set<string>();
     const prevSunT = new Set<string>();
     const prevSatSunT = new Set<string>();

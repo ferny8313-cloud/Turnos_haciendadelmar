@@ -106,7 +106,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   // Sync monthly night hours, vacation days, extra hours, and sick-leave hours from schedule entries for the selected year
   const syncedStatsByMemberMonth = useMemo(() => {
     const map = new Map<string, { nightHours: number; vacDays: number; sickHours: number; extraHours: number }>();
-    const seenMemberDate = new Set<string>();
+    const seenEntryKeys = new Set<string>();
+    const seenAbsenceDates = new Set<string>();
+    const memberById = new Map(ws.teamMembers.map(m => [m.id, m]));
     const baseShifts = ws.shiftTypes;
 
     yearEntries.forEach(e => {
@@ -119,16 +121,19 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       const dayDt = new Date(baseDt.getFullYear(), baseDt.getMonth(), baseDt.getDate() + Number(e.dayIndex || 0));
       if (dayDt.getFullYear() !== year) return;
 
+      const entryKey = `${e.weekId}::${e.id || `${e.memberId}::${e.dayIndex}::${e.shiftTypeId}`}`;
+      if (seenEntryKeys.has(entryKey)) return;
+      seenEntryKeys.add(entryKey);
+
       const dateIso = `${dayDt.getFullYear()}-${String(dayDt.getMonth() + 1).padStart(2, '0')}-${String(
         dayDt.getDate()
       ).padStart(2, '0')}`;
-      const uniqDayKey = `${e.memberId}::${dateIso}`;
-      if (seenMemberDate.has(uniqDayKey)) return;
-      seenMemberDate.add(uniqDayKey);
+      const uniqAbsKey = `${e.memberId}::${dateIso}`;
 
       const mKey = MONTH_KEYS[dayDt.getMonth()];
       const effShifts = applyOverrides(baseShifts, sched?.shiftOverrides);
       const sh = effShifts.find(s => s.id === e.shiftTypeId) || baseShifts.find(s => s.id === e.shiftTypeId);
+      const member = memberById.get(e.memberId);
 
       const k = `${e.memberId}__${mKey}`;
       const cur = map.get(k) || { nightHours: 0, vacDays: 0, sickHours: 0, extraHours: 0 };
@@ -136,8 +141,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
 
       if (sh) {
         const code = normalizeCodeKey(sh.code);
-        cur.nightHours += computeShiftNightHours(sh);
-        if (isAbsenceShift(sh)) {
+        cur.nightHours += computeShiftNightHours(sh, member);
+        if (isAbsenceShift(sh) && !seenAbsenceDates.has(uniqAbsKey)) {
+          seenAbsenceDates.add(uniqAbsKey);
           if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') cur.vacDays += 1;
           if (code === 'IT' || code === 'BE' || code === 'ENF' || sh.id === 'estado_enfermo') {
             cur.sickHours += 8;
@@ -148,7 +154,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     });
 
     return map;
-  }, [yearEntries, year, schedByWeekId, ws.shiftTypes]);
+  }, [yearEntries, year, schedByWeekId, ws.shiftTypes, ws.teamMembers]);
 
   const getLedgerForMember = (member: TeamMember): AnnualHourLedger => {
     const targetId = ledgerIdFromYearMember(year, member.id);
@@ -164,10 +170,13 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   ): { value: number; isSynced: boolean } => {
     const mData = ledger.months?.[mKey];
     const explicit = mData?.[concept];
-    if (typeof explicit === 'number') {
+    const synced = syncedStatsByMemberMonth.get(`${memberId}__${mKey}`);
+    if (
+      typeof explicit === 'number' &&
+      !(concept === 'nocturnidadManual' && explicit === 0 && synced && synced.nightHours > 0)
+    ) {
       return { value: explicit, isSynced: false };
     }
-    const synced = syncedStatsByMemberMonth.get(`${memberId}__${mKey}`);
     if (concept === 'hExtras' && synced && synced.extraHours > 0) {
       return { value: round2(synced.extraHours), isSynced: true };
     }
@@ -343,8 +352,8 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     <section className="space-y-4">
       <div className="bg-white border border-[#d8e1de] rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#006356]">
-            Documento Contable Anual · Hotel Hacienda del Mar Meliá Collection
+          <div className="font-hotel-brand text-[12px] tracking-wide text-[#946800]">
+            <span className="text-[#006356]">Hotel Hacienda del Mar</span> · Meliá Collection · Documento Contable Anual
           </div>
           <h2 className="text-base font-bold text-slate-900">
             {team.name} · Registro anual de horas {year}

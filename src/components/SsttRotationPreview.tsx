@@ -14,9 +14,9 @@ const SAT_FRI_ROWS: MatrixRow[] = [
   { label: '1', cells: ['D', 'D', 'M', 'M', 'M', 'M', 'M'], note: 'Finde libre · L–V Mañana' },
   { label: '2', cells: ['T', 'T', 'T', 'T', 'T', 'T', 'T'], note: '7 días T seguidos (oblig.)', highlight: 'tarde' },
   { label: '3', cells: ['D', 'D', 'M', 'M', 'M', 'D', 'D'], note: 'Sale de T · prepara relevo' },
-  { label: '4', cells: ['M81', 'M81', 'M81', 'M81', 'M81', 'M81', 'M81'], note: '7 días M81 Pisos seguidos', highlight: 'm81' },
+  { label: '4', cells: ['M81', 'M81', 'M81', 'M81', 'M81', 'M81', 'M81'], note: '7 días M81 Habitaciones seguidos', highlight: 'm81' },
   { label: '5', cells: ['D', 'D', 'M', 'M', 'M', 'D', 'D'], note: 'Sale de M81 · prepara relevo' },
-  { label: '6', cells: ['M82', 'M82', 'M82', 'M82', 'M82', 'M82', 'M82'], note: '7 días M82 Zonas seguidos', highlight: 'm82' },
+  { label: '6', cells: ['M82', 'M82', 'M82', 'M82', 'M82', 'M82', 'M82'], note: '7 días M82 ZZCC seguidos', highlight: 'm82' },
   { label: '7', cells: ['D', 'D', 'M', 'M', 'M', 'D', 'D'], note: 'Sale de M82 · prepara relevo' },
   { label: '8', cells: ['D', 'D', 'M', 'M', 'M', 'M', 'M'], note: 'Finde libre · L–V Mañana' },
 ];
@@ -26,9 +26,9 @@ const MON_SUN_ROWS: MatrixRow[] = [
   { label: '1', cells: ['M', 'M', 'M', 'M', 'M', 'D', 'D'], note: 'L–V Mañana' },
   { label: '2', cells: ['M', 'M', 'M', 'D', 'D', 'T', 'T'], note: 'Inicia T (1–2/7 · S–D)', highlight: 'tarde' },
   { label: '3', cells: ['T', 'T', 'T', 'T', 'T', 'D', 'D'], note: 'Termina T (3–7/7 · L–V)', highlight: 'tarde' },
-  { label: '4', cells: ['M', 'M', 'M', 'D', 'D', 'M81', 'M81'], note: 'Inicia M81 Pisos (1–2/7)', highlight: 'm81' },
+  { label: '4', cells: ['M', 'M', 'M', 'D', 'D', 'M81', 'M81'], note: 'Inicia M81 Habitaciones (1–2/7)', highlight: 'm81' },
   { label: '5', cells: ['M81', 'M81', 'M81', 'M81', 'M81', 'D', 'D'], note: 'Termina M81 (3–7/7)', highlight: 'm81' },
-  { label: '6', cells: ['M', 'M', 'M', 'D', 'D', 'M82', 'M82'], note: 'Inicia M82 Zonas (1–2/7)', highlight: 'm82' },
+  { label: '6', cells: ['M', 'M', 'M', 'D', 'D', 'M82', 'M82'], note: 'Inicia M82 ZZCC (1–2/7)', highlight: 'm82' },
   { label: '7', cells: ['M82', 'M82', 'M82', 'M82', 'M82', 'D', 'D'], note: 'Termina M82 (3–7/7)', highlight: 'm82' },
   { label: '8', cells: ['M', 'M', 'M', 'M', 'M', 'D', 'D'], note: 'L–V Mañana' },
 ];
@@ -74,7 +74,7 @@ export const SsttRotationPreview: React.FC<{ compact?: boolean }> = ({ compact =
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-[11px] font-bold text-[#004d43]">
-            Plantilla SSTT Sábado → Viernes (T · M81 Pisos · M82 Zonas comunes)
+            Plantilla SSTT Sábado → Viernes (T · M81 Habitaciones · M82 ZZCC)
           </div>
           <div className="text-[10px] font-semibold text-[#006356]">
             Los 3 turnos de guardia/tarde rotan en bloques de 7 días seguidos (Sáb → Vie)
@@ -215,8 +215,8 @@ export const SsttRotationPreview: React.FC<{ compact?: boolean }> = ({ compact =
       <div className="text-[10px] text-slate-600 leading-snug space-y-0.5">
         <div className="flex flex-wrap gap-x-3 gap-y-0.5">
           <span><strong className="text-amber-900">T</strong>: Tarde SSTT</span>
-          <span><strong className="text-sky-900">M81</strong>: Guardia Pisos</span>
-          <span><strong className="text-indigo-900">M82</strong>: Guardia Zonas comunes</span>
+          <span><strong className="text-sky-900">M81</strong>: Guardia Habitaciones · Ext. 31533</span>
+          <span><strong className="text-indigo-900">M82</strong>: Guardia ZZCC · Ext. 31532</span>
           <span><strong className="text-[#004d43]">M</strong>: Mañana normal</span>
         </div>
         <div className="text-[#004d43] font-medium">

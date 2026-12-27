@@ -900,7 +900,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                             colSpan={9}
                             className="sticky left-0 z-10 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-900"
                           >
-                            Servicio Piscina · Rotación independiente (M 8–16, MT 9–17, T 13–21, M6 6–14)
+                            Servicio Piscina
                           </td>
                         </tr>
                       )}

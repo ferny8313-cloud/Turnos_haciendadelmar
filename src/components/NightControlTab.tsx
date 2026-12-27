@@ -5,6 +5,7 @@ import {
   computeShiftNightHours,
   DAYS,
   formatHoursLabel,
+  isPiscineroMember,
   isTardeShiftMissingNight,
   MONTHS,
   MonthWeekRow,
@@ -24,6 +25,7 @@ interface NightControlTabProps {
   onStepMonth: (delta: number) => void;
   onResetCurrentMonth: () => void;
   onEnableTardeNightHours: () => Promise<void> | void;
+  onRepairPoolShifts?: () => Promise<void> | void;
   onOpenMonthPicker: (picker: MonthPickerState) => void;
   readOnly?: boolean;
   canViewEmployeeNumbers?: boolean;
@@ -38,11 +40,13 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
   onStepMonth,
   onResetCurrentMonth,
   onEnableTardeNightHours,
+  onRepairPoolShifts,
   onOpenMonthPicker,
   readOnly = false,
   canViewEmployeeNumbers = true,
 }) => {
   const [enablingNight, setEnablingNight] = useState(false);
+  const [repairingPool, setRepairingPool] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
 
   const activeMembers = sortTeamMembers(ws.teamMembers.filter(m => m.active));
@@ -90,7 +94,7 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
     const dayHours = calendarDays.map(d => {
       const wEntries = teamMonthEntries[d.weekId] || [];
       const cellEntries = wEntries.filter(e => e.memberId === member.id && e.dayIndex === d.dayIndex);
-      return cellEntries.reduce((acc, e) => acc + computeShiftNightHours(d.shiftMap.get(e.shiftTypeId)), 0);
+      return cellEntries.reduce((acc, e) => acc + computeShiftNightHours(d.shiftMap.get(e.shiftTypeId), member), 0);
     });
     const totalMonthHours = Math.round(dayHours.reduce((a, b) => a + b, 0) * 100) / 100;
     return {
@@ -99,6 +103,27 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
       totalMonthHours,
     };
   });
+
+  const misassignedPoolCount = activeMembers.reduce((sum, member) => {
+    if (isPiscineroMember(member)) return sum;
+    return (
+      sum +
+      calendarDays.reduce((dAcc, d) => {
+        const wEntries = teamMonthEntries[d.weekId] || [];
+        return (
+          dAcc +
+          wEntries.filter(
+            e =>
+              e.memberId === member.id &&
+              e.dayIndex === d.dayIndex &&
+              (e.shiftTypeId === 'turno_piscina_t' ||
+                e.shiftTypeId === 'turno_piscina_m' ||
+                e.shiftTypeId === 'turno_piscina_mt')
+          ).length
+        );
+      }, 0)
+    );
+  }, 0);
 
   const dailyTotals = calendarDays.map((_, dIdx) =>
     Math.round(matrixRows.reduce((acc, r) => acc + (r.dayHours[dIdx] || 0), 0) * 100) / 100
@@ -127,8 +152,8 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
     <section className="space-y-4">
       <div className="bg-white border border-[#d8e1de] rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#946800]">
-            Hotel Hacienda del Mar · Meliá Collection · Control de Horas Nocturnas (22:00 – 06:00)
+          <div className="font-hotel-brand text-[12px] tracking-wide text-[#946800]">
+            <span className="text-[#006356]">Hotel Hacienda del Mar</span> · Meliá Collection · Control de Horas Nocturnas (22:00 – 06:00)
           </div>
           <h2 className="text-base font-bold text-[#004d43]">
             {team.name} · Del 01 al {String(calendarDays.length).padStart(2, '0')} de {monthLabel}
@@ -213,6 +238,29 @@ export const NightControlTab: React.FC<NightControlTabProps> = ({
             className="px-3.5 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50 cursor-pointer shrink-0"
           >
             {enablingNight ? 'Activando...' : 'Activar 2 h nocturnas en Tarde'}
+          </button>
+        </div>
+      )}
+
+      {!readOnly && misassignedPoolCount > 0 && onRepairPoolShifts && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+          <span>
+            Se detectaron <strong>{misassignedPoolCount}</strong> turno(s) de técnicos SSTT guardados por error con código de Piscina (p. ej. T 13:00–21:00). Ya se contabilizan las 2 h nocturnas (16:00–00:00) y puedes corregir los registros en la base de datos.
+          </span>
+          <button
+            type="button"
+            disabled={repairingPool}
+            onClick={async () => {
+              setRepairingPool(true);
+              try {
+                await onRepairPoolShifts();
+              } finally {
+                setRepairingPool(false);
+              }
+            }}
+            className="px-3.5 py-1.5 rounded-lg bg-[#006356] text-white font-semibold hover:bg-[#004d43] disabled:opacity-50 cursor-pointer shrink-0"
+          >
+            {repairingPool ? 'Corrigiendo...' : 'Corregir turnos SSTT en este mes'}
           </button>
         </div>
       )}

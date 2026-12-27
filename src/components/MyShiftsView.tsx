@@ -158,7 +158,7 @@ export const MyShiftsView: React.FC<MyShiftsViewProps> = ({
         else vac += 1;
       } else {
         worked += 1;
-        night += computeShiftNightHours(sh);
+        night += computeShiftNightHours(sh, member);
       }
     });
     return { worked, rest, vac, night, extra };

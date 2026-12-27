@@ -12,6 +12,7 @@ import {
   computeShiftNightHours,
   getShiftVisualStyle,
   isAbsenceShift,
+  isPiscineroMember,
   sortTeamMembers,
 } from './dateAndShift';
 
@@ -101,6 +102,7 @@ export function buildPublicTechSnapshots(params: {
     if (filteredMembers.length === 0) return;
 
     const allowedMemberSet = new Set(filteredMembers.map(m => m.id));
+    const memberById = new Map(filteredMembers.map(m => [m.id, m]));
     const teamWeeks = publishedEntriesByTeamWeek[team.id] || {};
 
     publishedSchedules.forEach(sched => {
@@ -138,13 +140,17 @@ export function buildPublicTechSnapshots(params: {
         const teamMonth = months[monthKey][team.id];
         if (!teamMonth.days[iso]) teamMonth.days[iso] = {};
 
+        const entryMember = memberById.get(entry.memberId);
+        const isMisassignedSsttTarde = Boolean(
+          entryMember && !isPiscineroMember(entryMember) && sh.id === 'turno_piscina_t'
+        );
         const isAbs = isAbsenceShift(sh);
-        const nightHrs = isAbs ? 0 : computeShiftNightHours(sh);
+        const nightHrs = isAbs ? 0 : computeShiftNightHours(sh, entryMember);
         const visualStyle = getShiftVisualStyle(sh);
         const cell: PublicTechDayCell = {
           c: String(sh.code || '').slice(0, 10),
-          s: String(sh.startTime || '00:00').slice(0, 5),
-          e: String(sh.endTime || '00:00').slice(0, 5),
+          s: isMisassignedSsttTarde ? '16:00' : String(sh.startTime || '00:00').slice(0, 5),
+          e: isMisassignedSsttTarde ? '00:00' : String(sh.endTime || '00:00').slice(0, 5),
           col: String(visualStyle.bg || sh.color || '#006356').slice(0, 16),
           a: isAbs,
         };
