@@ -116,6 +116,7 @@ import {
   DEFAULT_TEAM_ID,
   formatWeekLabel,
   FULL_MONTHS,
+  getMemberContractVacationDays,
   getMondayIso,
   getWeeksInMonth,
   isAbsenceShift,
@@ -987,7 +988,10 @@ function TurnosProApp() {
                   (s.id === 'turno_m81' &&
                     (s.name === 'Mañana Pisos' || s.name === 'Guardia Habitaciones')) ||
                   (s.id === 'turno_m82' &&
-                    (s.name === 'Mañana Habitaciones' || s.name === 'Guardia Zonas Comunes (ZZCC)'))
+                    (s.name === 'Mañana Habitaciones' || s.name === 'Guardia Zonas Comunes (ZZCC)')) ||
+                  (s.id === 'estado_asuntos' &&
+                    String(s.code || '').toUpperCase() === 'P' &&
+                    s.name === 'Permiso retribuido')
               );
               const missingNightShifts = shifts.filter(s => {
                 if (isAbsenceShift(s)) return false;
@@ -1007,7 +1011,9 @@ function TurnosProApp() {
                   const newName =
                     s.id === 'turno_m81'
                       ? 'Guardia Habitaciones · Ext. 31533'
-                      : 'Guardia ZZCC · Ext. 31532';
+                      : s.id === 'turno_m82'
+                      ? 'Guardia ZZCC · Ext. 31532'
+                      : 'Permiso retribuido (comp. H.E.)';
                   batch.set(
                     teamSubDoc(uid, team.id, 'shiftTypes', s.id),
                     { ...s, ownerId: uid, name: newName },
@@ -2000,7 +2006,10 @@ function TurnosProApp() {
       name: clampStr(data.name, 80),
       role: clampStr(data.role, 60),
       employeeNumber: user.isLocalDemo ? cleanEmpNumber : '',
-      vacationAllowance: Math.max(0, Math.min(365, Number(data.vacationAllowance ?? 30))),
+      vacationAllowance: Math.max(
+        0,
+        Math.min(365, Number(data.vacationAllowance ?? getMemberContractVacationDays(data)))
+      ),
       allowedShiftIds: (data.allowedShiftIds || []).slice(0, 30),
       preferredShiftIds: (data.preferredShiftIds || []).slice(0, 30),
       unavailableDays: (data.unavailableDays || []).slice(0, 7),
@@ -2054,6 +2063,7 @@ function TurnosProApp() {
           'disfrutados',
           'fuerzasMayor',
           'vacaciones',
+          'asuntosPropios',
           'bajasHoras',
           'formacion',
           'ccooHoras',
@@ -2074,13 +2084,16 @@ function TurnosProApp() {
       }
     });
 
+    const memberForDefault = workspaces[teamId]?.teamMembers.find(m => m.id === cleanMemberId);
+    const defaultVac = getMemberContractVacationDays(memberForDefault);
+
     const record: AnnualHourLedger = {
       id,
       ownerId: user.uid,
       year: yearInt,
       memberId: cleanMemberId,
       fuerzasMayorAllowance: Math.max(0, Math.min(500, Number(ledger.fuerzasMayorAllowance ?? 32))),
-      vacacionesAllowance: Math.max(0, Math.min(365, Number(ledger.vacacionesAllowance ?? 50))),
+      vacacionesAllowance: Math.max(0, Math.min(365, Number(ledger.vacacionesAllowance ?? defaultVac))),
       apDate: clampStr(ledger.apDate || '', 40),
       observations: clampStr(ledger.observations || '', 1000),
       months: cleanMonths,
@@ -2103,6 +2116,93 @@ function TurnosProApp() {
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, docPath);
     }
+  };
+
+  const syncContractAllowances = async (teamId: string, targetYear: number) => {
+    if (!user || !isAppOwner || isReadOnly) return;
+    const ws = workspaces[teamId];
+    if (!ws) return;
+    const active = ws.teamMembers.filter(m => m.active);
+    if (active.length === 0) return;
+
+    if (user.isLocalDemo) {
+      const storeWs = localStoreRef.current.workspaces[teamId];
+      if (!storeWs) return;
+      storeWs.teamMembers = storeWs.teamMembers.map(m =>
+        m.active ? { ...m, vacationAllowance: getMemberContractVacationDays(m) } : m
+      );
+      if (!storeWs.ledgers) storeWs.ledgers = [];
+      active.forEach(m => {
+        const expected = getMemberContractVacationDays(m);
+        const id = ledgerIdFromYearMember(targetYear, m.id);
+        const idx = storeWs.ledgers!.findIndex(l => l.id === id);
+        if (idx >= 0) {
+          storeWs.ledgers![idx] = { ...storeWs.ledgers![idx], vacacionesAllowance: expected };
+        }
+      });
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+    active.forEach(m => {
+      const expected = getMemberContractVacationDays(m);
+      if (m.vacationAllowance !== expected) {
+        const cleanMember: TeamMember = {
+          id: sanitizeId(m.id),
+          ownerId: user.uid,
+          name: clampStr(m.name, 80),
+          role: clampStr(m.role, 60),
+          employeeNumber: '',
+          vacationAllowance: expected,
+          allowedShiftIds: (m.allowedShiftIds || []).slice(0, 30),
+          preferredShiftIds: (m.preferredShiftIds || []).slice(0, 30),
+          unavailableDays: (m.unavailableDays || []).slice(0, 7),
+          maxWeeklyShifts: Math.max(1, Math.min(7, Number(m.maxWeeklyShifts || 5))),
+          notes: clampStr(m.notes || '', 500),
+          sortOrder: typeof m.sortOrder === 'number' ? m.sortOrder : 0,
+          active: m.active !== false,
+        };
+        ops.push(b => b.set(teamSubDoc(user.uid, teamId, 'teamMembers', m.id), cleanMember, { merge: true }));
+      }
+      const id = ledgerIdFromYearMember(targetYear, m.id);
+      const existingLedger = (ws.ledgers || []).find(
+        l => l.id === id || (l.year === targetYear && l.memberId === m.id)
+      );
+      if (existingLedger && existingLedger.vacacionesAllowance !== expected) {
+        const updatedLedger: AnnualHourLedger = {
+          id: sanitizeId(existingLedger.id),
+          ownerId: user.uid,
+          year: Math.max(2020, Math.min(2100, Math.trunc(Number(existingLedger.year || targetYear)))),
+          memberId: sanitizeId(existingLedger.memberId),
+          fuerzasMayorAllowance: Math.max(0, Math.min(500, Number(existingLedger.fuerzasMayorAllowance ?? 32))),
+          vacacionesAllowance: expected,
+          apDate: clampStr(existingLedger.apDate || '', 40),
+          observations: clampStr(existingLedger.observations || '', 1000),
+          months: existingLedger.months || {},
+        };
+        ops.push(b => b.set(teamSubDoc(user.uid, teamId, 'annualHourLedgers', existingLedger.id), updatedLedger, { merge: true }));
+      }
+    });
+
+    if (ops.length === 0) return;
+    const CHUNK = 400;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + CHUNK).forEach(fn => fn(batch));
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, teamSubColPath(user.uid, teamId, 'annualHourLedgers'));
+        return;
+      }
+    }
+    await logScheduleChange(
+      teamId,
+      'edit',
+      `Ajustadas bolsas anuales a 50 vac. (fijos) / 42 vac. (fijos discontinuos) · AP aparte`,
+      String(targetYear)
+    );
   };
 
   const applyVacationDaysToExistingSchedules = async (
@@ -5315,6 +5415,11 @@ function TurnosProApp() {
             yearEntries={yearEntriesByTeam[activeTeam.id] || []}
             loadingYearEntries={loadingYearEntries}
             onSaveLedger={ledger => saveLedger(activeTeam.id, ledger)}
+            onSyncContractAllowances={
+              isAppOwner && !isReadOnly
+                ? () => syncContractAllowances(activeTeam.id, accountingYear)
+                : undefined
+            }
           />
         )}
 

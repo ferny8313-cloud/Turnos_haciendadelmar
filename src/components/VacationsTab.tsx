@@ -1,10 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { AnnualVacationPlan, ShiftType, Team, TeamMember, TeamWorkspace } from '../types';
 import {
+  DEFAULT_AP_DAYS,
   getShiftVisualStyle,
   isAbsenceShift,
+  isApShift,
   MONTHS,
   normalizeCodeKey,
+  resolveMemberVacationAllowance,
   sortTeamMembers,
 } from '../utils/dateAndShift';
 import {
@@ -525,7 +528,8 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
             <span className="font-semibold text-slate-800">Códigos reconocidos:</span>
             <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 font-semibold">V / VAC / X = Vacaciones</span>
             <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-semibold">IT = Baja médica</span>
-            <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 font-semibold">P / AP = Permiso</span>
+            <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 font-semibold">P = Permiso comp. H.E.</span>
+            <span className="px-1.5 py-0.5 rounded bg-pink-100 text-pink-900 font-semibold">AP = Asuntos propios</span>
             <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-semibold">SDF / SFD = Salida F.D.</span>
             <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-semibold">BE = Baja empresa</span>
             <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-semibold">ERT = ERTE</span>
@@ -812,7 +816,12 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
                     const code = normalizeCodeKey(sh?.code || '');
                     return sId === 'estado_vacaciones' || code === 'V' || code === 'VAC';
                   }).length;
-                  const allowance = typeof member.vacationAllowance === 'number' ? member.vacationAllowance : 30;
+                  const apDaysCount = Object.entries(daysMap).filter(([iso, sId]) => {
+                    if (Number(iso.slice(0, 4)) !== year) return false;
+                    const sh = shiftMap.get(sId);
+                    return isApShift({ id: sId, code: sh?.code || '', name: sh?.name || '' });
+                  }).length;
+                  const allowance = resolveMemberVacationAllowance(member);
                   const isExpanded = expandedMemberId === member.id;
 
                   return (
@@ -823,8 +832,18 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
                           {member.role && <div className="text-[10px] font-normal text-slate-400">{member.role}</div>}
                         </td>
                         <td className="py-2 px-2 text-center border-r border-slate-200 font-mono-tabular whitespace-nowrap">
-                          <span className="font-bold text-[#004d43]">{vacDaysCount}</span>
-                          <span className="text-slate-400">/{allowance}</span>
+                          <div>
+                            <span className="font-bold text-[#004d43]">{vacDaysCount}</span>
+                            <span className="text-slate-400">/{allowance}</span>
+                          </div>
+                          {apDaysCount > 0 && (
+                            <div
+                              className="text-[9.5px] font-bold text-rose-700 leading-tight mt-0.5"
+                              title={`Asuntos propios independientes de las vacaciones (${DEFAULT_AP_DAYS} día anual)`}
+                            >
+                              AP: {apDaysCount}/{DEFAULT_AP_DAYS}
+                            </div>
+                          )}
                         </td>
                         {MONTHS.map((_, mIdx) => {
                           const monthPrefix = `${year}-${String(mIdx + 1).padStart(2, '0')}-`;

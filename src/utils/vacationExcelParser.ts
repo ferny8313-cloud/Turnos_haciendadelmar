@@ -276,7 +276,8 @@ function buildAbsenceShiftResolver(shiftTypes: ShiftType[], defaultAbsenceShiftI
 
   const itShift = findByKeys(['IT', 'ENF', 'BAJA MEDICA', 'MEDICA']);
   const beShift = findByKeys(['BE', 'BAJA EMPRESA']);
-  const pShift = findByKeys(['AP', 'P', 'ASUNTOS', 'PERMISO']);
+  const pShift = findByKeys(['P', 'PERMISO']);
+  const apShift = findByKeys(['AP', 'ASUNTOS']);
   const sfdShift = findByKeys(['SDF', 'SFD', 'DISCONTINUO']);
   const ertShift = findByKeys(['ERT', 'ERTE']);
   const lsShift = findByKeys(['LS', 'LIBERADO']);
@@ -321,8 +322,11 @@ function buildAbsenceShiftResolver(shiftTypes: ShiftType[], defaultAbsenceShiftI
       return itShift || vacShift;
     }
     if (upper === 'BE' || low.includes('baja empresa')) return beShift || itShift || vacShift;
-    if (upper === 'PERMISO' || upper === 'AP' || upper === 'PR' || low.includes('asuntos') || low.includes('permiso')) {
-      return pShift || vacShift;
+    if (upper === 'AP' || low.includes('asuntos propios') || low.includes('asuntos')) {
+      return apShift || null;
+    }
+    if (upper === 'PERMISO' || upper === 'PR' || upper === 'P' || low.includes('permiso')) {
+      return pShift || null;
     }
     if (upper === 'SDF' || upper === 'SFD' || upper === 'FD' || low.includes('fijo discontinuo')) {
       return sfdShift || null;

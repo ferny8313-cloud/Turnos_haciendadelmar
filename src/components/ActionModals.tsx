@@ -34,6 +34,7 @@ import {
   isPiscineroMember,
   normalizeTimeInput,
   resolveGroupRules,
+  resolveMemberVacationAllowance,
 } from '../utils/dateAndShift';
 
 function parseExtraHoursInput(raw: string): number {
@@ -836,8 +837,8 @@ export const MemberModal: React.FC<{
   const [name, setName] = useState(existing?.name || '');
   const [role, setRole] = useState(existing?.role || '');
   const [employeeNumber, setEmployeeNumber] = useState(existing?.employeeNumber || '');
-  const [vacationAllowance, setVacationAllowance] = useState(
-    typeof existing?.vacationAllowance === 'number' ? existing.vacationAllowance : 30
+  const [vacationAllowance, setVacationAllowance] = useState(() =>
+    resolveMemberVacationAllowance(existing)
   );
   const [maxWeeklyShifts, setMaxWeeklyShifts] = useState(existing?.maxWeeklyShifts || 5);
   const [active, setActive] = useState(existing ? existing.active !== false : true);
@@ -940,7 +941,9 @@ export const MemberModal: React.FC<{
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">Bolsa vacaciones (días)</label>
+              <label className="block font-medium text-slate-700 mb-1" title="50 días para fijos, 42 para fijos discontinuos. El día de Asuntos Propios (AP) se contabiliza aparte.">
+                Bolsa vac. (50 fijo / 42 FD)
+              </label>
               <input
                 type="number"
                 min={0}

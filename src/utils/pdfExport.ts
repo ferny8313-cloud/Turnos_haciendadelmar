@@ -753,7 +753,7 @@ export function exportAccountingPdf(params: {
   const monthsShort = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
   ledgers.forEach((item, idx) => {
-    if (idx > 0 && currentY > 135) {
+    if (idx > 0 && currentY > 128) {
       pdfDoc.addPage('a4', 'landscape');
       drawHotelBrandHeader(pdfDoc, `${team.name.toUpperCase()} — REGISTRO CONTABLE DE HORAS ${year}`, {
         titleFontSize: 12.6,

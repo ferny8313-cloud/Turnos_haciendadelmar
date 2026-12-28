@@ -5,6 +5,7 @@ import {
   computeShiftNightHours,
   getShiftVisualStyle,
   isAbsenceShift,
+  isApShift,
   isPiscineroMember,
   normalizeCodeKey,
 } from './dateAndShift';
@@ -444,7 +445,7 @@ export async function exportNightControlExcel(params: {
         if (period === 'tarde') tardeCount += 1;
         else if (period === 'noche') nocheCount += 1;
         if (sh.id === 'estado_vacaciones' || code === 'V' || code === 'VAC') vacCount += 1;
-        else if (sh.id === 'estado_asuntos' || code === 'P' || code === 'AP') apCount += 1;
+        else if (isApShift(sh)) apCount += 1;
         else if (
           sh.id === 'estado_enfermo' ||
           sh.id === 'estado_sfd' ||

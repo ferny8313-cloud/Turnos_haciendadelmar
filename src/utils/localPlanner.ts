@@ -381,7 +381,8 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
         if (s.id !== 'estado_libre' && (cn.includes(sName) || (sCode.length >= 2 && hasWordToken(cnPad, sCode)))) return true;
         if (s.id === 'estado_enfermo' && (cn.includes('baja') || cn.includes('enferm'))) return true;
         if (s.id === 'estado_vacaciones' && cn.includes('vacacion')) return true;
-        if (s.id === 'estado_asuntos' && cn.includes('asuntos')) return true;
+        if ((s.id === 'estado_ap' || s.code === 'AP') && cn.includes('asuntos')) return true;
+        if (s.id === 'estado_asuntos' && cn.includes('permiso')) return true;
         if (s.id === 'estado_festivo' && cn.includes('festiv')) return true;
         return false;
       });

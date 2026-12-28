@@ -12,11 +12,17 @@ import {
   applyOverrides,
   computeShiftNightHours,
   createEmptyLedger,
+  DEFAULT_AP_DAYS,
+  getMemberContractVacationDays,
   isAbsenceShift,
+  isApShift,
+  isFijoDiscontinuoMember,
+  isPermisoRetribuidoShift,
   ledgerIdFromYearMember,
   MONTH_KEYS,
   normalizeCodeKey,
   parseIsoDate,
+  resolveMemberVacationAllowance,
   sortTeamMembers,
 } from '../utils/dateAndShift';
 import { exportAccountingPdf } from '../utils/pdfExport';
@@ -34,13 +40,15 @@ const CONCEPT_ROWS: Array<{
   label: string;
   isNightRow?: boolean;
   isVacRow?: boolean;
+  isApRow?: boolean;
   isExtraRow?: boolean;
-  hasAllowance?: 'fuerzasMayorAllowance' | 'vacacionesAllowance';
+  hasAllowance?: 'fuerzasMayorAllowance' | 'vacacionesAllowance' | 'apAllowance';
 }> = [
   { key: 'hExtras', label: 'H.Extras (×1,75)', isExtraRow: true },
   { key: 'disfrutados', label: 'Disfrutados' },
   { key: 'fuerzasMayor', label: 'H.Fuerzas Mayor', hasAllowance: 'fuerzasMayorAllowance' },
-  { key: 'vacaciones', label: 'Vacaciones (turnos)', isVacRow: true, hasAllowance: 'vacacionesAllowance' },
+  { key: 'vacaciones', label: 'Vacaciones (días)', isVacRow: true, hasAllowance: 'vacacionesAllowance' },
+  { key: 'asuntosPropios', label: 'Asuntos propios (AP)', isApRow: true, hasAllowance: 'apAllowance' },
   { key: 'bajasHoras', label: 'Bajas - Horas' },
   { key: 'formacion', label: 'Formación' },
   { key: 'ccooHoras', label: 'CC.OO. Horas' },
@@ -56,6 +64,7 @@ interface AccountingTabProps {
   yearEntries: ScheduleEntry[];
   loadingYearEntries: boolean;
   onSaveLedger: (ledger: AnnualHourLedger) => Promise<void> | void;
+  onSyncContractAllowances?: () => Promise<void>;
   readOnly?: boolean;
 }
 
@@ -72,6 +81,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   yearEntries,
   loadingYearEntries,
   onSaveLedger,
+  onSyncContractAllowances,
   readOnly = false,
 }) => {
   const [selectedMemberId, setSelectedMemberId] = useState<string>('all');
@@ -88,6 +98,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   } | null>(null);
   const [draftApDates, setDraftApDates] = useState<Record<string, string>>({});
   const [draftAllowances, setDraftAllowances] = useState<Record<string, number>>({});
+  const [syncingAllowances, setSyncingAllowances] = useState(false);
 
   const members = sortTeamMembers(ws.teamMembers.filter(m => m.active));
   const visibleMembers =
@@ -103,9 +114,13 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     [ws.schedules]
   );
 
-  // Sync monthly night hours, vacation days, extra hours, and sick-leave hours from schedule entries for the selected year
-  const syncedStatsByMemberMonth = useMemo(() => {
-    const map = new Map<string, { nightHours: number; vacDays: number; sickHours: number; extraHours: number }>();
+  // Sync monthly night hours, vacation days (V only), AP days (AP only — NOT P!), P days (permiso comp. H.E.), extra hours, and sick-leave hours from schedule entries
+  const { syncedStatsByMemberMonth, syncedApDatesByMember } = useMemo(() => {
+    const map = new Map<
+      string,
+      { nightHours: number; vacDays: number; apDays: number; pDays: number; sickHours: number; extraHours: number }
+    >();
+    const apDatesMap = new Map<string, Set<string>>();
     const seenEntryKeys = new Set<string>();
     const seenAbsenceDates = new Set<string>();
     const memberById = new Map(ws.teamMembers.map(m => [m.id, m]));
@@ -136,7 +151,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       const member = memberById.get(e.memberId);
 
       const k = `${e.memberId}__${mKey}`;
-      const cur = map.get(k) || { nightHours: 0, vacDays: 0, sickHours: 0, extraHours: 0 };
+      const cur = map.get(k) || { nightHours: 0, vacDays: 0, apDays: 0, pDays: 0, sickHours: 0, extraHours: 0 };
       cur.extraHours += Math.max(0, Number(e.extraHours || 0));
 
       if (sh) {
@@ -145,7 +160,17 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         if (isAbsenceShift(sh) && !seenAbsenceDates.has(uniqAbsKey)) {
           seenAbsenceDates.add(uniqAbsKey);
           if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') cur.vacDays += 1;
-          if (code === 'IT' || code === 'BE' || code === 'ENF' || sh.id === 'estado_enfermo') {
+          else if (isApShift(sh)) {
+            cur.apDays += 1;
+            const ddmmyyyy = `${String(dayDt.getDate()).padStart(2, '0')}/${String(dayDt.getMonth() + 1).padStart(
+              2,
+              '0'
+            )}/${dayDt.getFullYear()}`;
+            if (!apDatesMap.has(e.memberId)) apDatesMap.set(e.memberId, new Set());
+            apDatesMap.get(e.memberId)!.add(ddmmyyyy);
+          } else if (isPermisoRetribuidoShift(sh)) {
+            cur.pDays += 1;
+          } else if (code === 'IT' || code === 'BE' || code === 'ENF' || sh.id === 'estado_enfermo') {
             cur.sickHours += 8;
           }
         }
@@ -153,7 +178,19 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       map.set(k, cur);
     });
 
-    return map;
+    const sortedApDates = new Map<string, string[]>();
+    apDatesMap.forEach((set, mId) => {
+      sortedApDates.set(
+        mId,
+        Array.from(set).sort((a, b) => {
+          const [da, ma, ya] = a.split('/').map(Number);
+          const [db, mb, yb] = b.split('/').map(Number);
+          return new Date(ya, ma - 1, da).getTime() - new Date(yb, mb - 1, db).getTime();
+        })
+      );
+    });
+
+    return { syncedStatsByMemberMonth: map, syncedApDatesByMember: sortedApDates };
   }, [yearEntries, year, schedByWeekId, ws.shiftTypes, ws.teamMembers]);
 
   const getLedgerForMember = (member: TeamMember): AnnualHourLedger => {
@@ -161,6 +198,25 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     const found = (ws.ledgers || []).find(l => l.id === targetId || (l.year === year && l.memberId === member.id));
     return found || createEmptyLedger(year, member, team.ownerId || '');
   };
+
+  const getEffectiveApDateText = (ledger: AnnualHourLedger, memberId: string): string => {
+    if ((ledger.apDate || '').trim()) return ledger.apDate.trim();
+    const dates = syncedApDatesByMember.get(memberId);
+    if (!dates || dates.length === 0) return '';
+    return dates.join(', ').slice(0, 40);
+  };
+
+  const mismatchedMembersCount = useMemo(() => {
+    return members.filter(m => {
+      const expected = getMemberContractVacationDays(m);
+      const ledger = (ws.ledgers || []).find(
+        l => l.id === ledgerIdFromYearMember(year, m.id) || (l.year === year && l.memberId === m.id)
+      );
+      const storedMemberVal = typeof m.vacationAllowance === 'number' ? m.vacationAllowance : undefined;
+      const storedLedgerVal = typeof ledger?.vacacionesAllowance === 'number' ? ledger.vacacionesAllowance : undefined;
+      return storedMemberVal !== expected || (ledger !== undefined && storedLedgerVal !== expected);
+    }).length;
+  }, [members, ws.ledgers, year]);
 
   const getEffectiveCellNumber = (
     ledger: AnnualHourLedger,
@@ -173,7 +229,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     const synced = syncedStatsByMemberMonth.get(`${memberId}__${mKey}`);
     if (
       typeof explicit === 'number' &&
-      !(concept === 'nocturnidadManual' && explicit === 0 && synced && synced.nightHours > 0)
+      !(concept === 'nocturnidadManual' && explicit === 0 && synced && synced.nightHours > 0) &&
+      !(concept === 'vacaciones' && explicit === 0 && synced && synced.vacDays > 0) &&
+      !(concept === 'asuntosPropios' && explicit === 0 && synced && synced.apDays > 0)
     ) {
       return { value: explicit, isSynced: false };
     }
@@ -185,6 +243,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     }
     if (concept === 'vacaciones' && synced && synced.vacDays > 0) {
       return { value: synced.vacDays, isSynced: true };
+    }
+    if (concept === 'asuntosPropios' && synced && synced.apDays > 0) {
+      return { value: synced.apDays, isSynced: true };
     }
     return { value: 0, isSynced: false };
   };
@@ -275,7 +336,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       return {
         memberName: member.name,
         employeeNumber: member.employeeNumber || '',
-        apDate: ledger.apDate || '',
+        apDate: getEffectiveApDateText(ledger, member.id),
         rows: CONCEPT_ROWS.map(c => {
           const sum = sumByKey(c.key);
           let extra = '';
@@ -286,8 +347,10 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           } else if (c.hasAllowance === 'fuerzasMayorAllowance') {
             extra = `${formatNum(Math.max(0, (ledger.fuerzasMayorAllowance ?? 32) - sum))} / ${formatNum(ledger.fuerzasMayorAllowance ?? 32)}`;
           } else if (c.hasAllowance === 'vacacionesAllowance') {
-            const bolsa = ledger.vacacionesAllowance ?? member.vacationAllowance ?? 50;
+            const bolsa = resolveMemberVacationAllowance(member, ledger.vacacionesAllowance);
             extra = `${formatNum(Math.max(0, bolsa - sum))} / ${formatNum(bolsa)}`;
+          } else if (c.hasAllowance === 'apAllowance') {
+            extra = `${formatNum(Math.max(0, DEFAULT_AP_DAYS - sum))} / ${DEFAULT_AP_DAYS}`;
           }
           return {
             label: c.label,
@@ -311,6 +374,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       const hExtComp = round2(hExt * OVERTIME_COMPENSATION_FACTOR);
       const disf = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value, 0);
       const net = round2(hExtComp - disf);
+      const apDateText = getEffectiveApDateText(ledger, member.id);
 
       lines.push(`"${member.name}";"Año ${year}";${SHORT_MONTH_LABELS.join(';')};SUMA;SUMA / BOLSA;A.P.`);
       CONCEPT_ROWS.forEach((c, rIdx) => {
@@ -331,10 +395,12 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           const fmBolsa = ledger.fuerzasMayorAllowance ?? 32;
           extra = `${formatNum(Math.max(0, fmBolsa - sum))} / ${formatNum(fmBolsa)}`;
         } else if (c.hasAllowance === 'vacacionesAllowance') {
-          const vacBolsa = ledger.vacacionesAllowance ?? member.vacationAllowance ?? 50;
+          const vacBolsa = resolveMemberVacationAllowance(member, ledger.vacacionesAllowance);
           extra = `${formatNum(Math.max(0, vacBolsa - sum))} / ${formatNum(vacBolsa)}`;
+        } else if (c.hasAllowance === 'apAllowance') {
+          extra = `${formatNum(Math.max(0, DEFAULT_AP_DAYS - sum))} / ${DEFAULT_AP_DAYS}`;
         }
-        lines.push([`"${c.label}"`, '', ...vals, formatNum(sum), `"${extra}"`, rIdx === 0 ? ledger.apDate || '' : ''].join(';'));
+        lines.push([`"${c.label}"`, '', ...vals, formatNum(sum), `"${extra}"`, rIdx === 0 ? apDateText : ''].join(';'));
       });
       lines.push(`"TOTAL SALDO (H.Extras x1,75 - Disfrutados)";;;;;;;;;;;;;"${formatNum(net)} h";"(1h = 1,75h)";`);
       lines.push('');
@@ -359,7 +425,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             {team.name} · Registro anual de horas {year}
           </h2>
           <p className="text-xs text-slate-500">
-            Las horas extra anotadas en los turnos (×1,75), Vacaciones (V) y Nocturnidad se sincronizan desde el cuadrante. Los disfrutados se descuentan automáticamente.
+            H.Extra (×1,75), Vacaciones (V: 50 fijo / 42 fijo discontinuo), Asuntos propios (AP: 1 día aparte) y Nocturnidad se sincronizan del cuadrante. Los permisos P son compensación de horas extras (no AP).
           </p>
         </div>
 
@@ -415,6 +481,31 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         </div>
       </div>
 
+      {!readOnly && onSyncContractAllowances && mismatchedMembersCount > 0 && (
+        <div className="bg-[#fef9e7] border border-[#c59316]/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="text-[#7c5800]">
+            <strong>Bolsas desactualizadas en la base de datos:</strong> {mismatchedMembersCount}{' '}
+            {mismatchedMembersCount === 1 ? 'trabajador tiene' : 'trabajadores tienen'} guardados valores antiguos (ej. 51, 31, 30 o 26 días). La vista ya aplica{' '}
+            <strong>50 vac. + 1 AP</strong> (fijos) y <strong>42 vac. + 1 AP</strong> (fijos discontinuos).
+          </div>
+          <button
+            type="button"
+            disabled={syncingAllowances}
+            onClick={async () => {
+              setSyncingAllowances(true);
+              try {
+                await onSyncContractAllowances();
+              } finally {
+                setSyncingAllowances(false);
+              }
+            }}
+            className="px-3 py-1.5 rounded-lg bg-[#c59316] hover:bg-[#946800] text-white font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+          >
+            {syncingAllowances ? 'Guardando...' : 'Guardar bolsas (50 / 42)'}
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
           <div className="text-[11px] font-medium text-slate-500">H.Extras ({year}) · Factor 1 = 1,75</div>
@@ -466,13 +557,13 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         <div className="space-y-5">
           {visibleMembers.map((member, mIdx) => {
             const ledger = getLedgerForMember(member);
-            const apVal = draftApDates[member.id] ?? ledger.apDate ?? '';
+            const isFd = isFijoDiscontinuoMember(member);
+            const autoApDate = getEffectiveApDateText(ledger, member.id);
+            const apVal = draftApDates[member.id] ?? autoApDate ?? '';
             const fmAllowance = draftAllowances[`${member.id}_fm`] ?? ledger.fuerzasMayorAllowance ?? 32;
             const vacAllowance =
               draftAllowances[`${member.id}_vac`] ??
-              ledger.vacacionesAllowance ??
-              member.vacationAllowance ??
-              50;
+              resolveMemberVacationAllowance(member, ledger.vacacionesAllowance);
 
             const hExtrasSum = MONTH_KEYS.reduce(
               (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'hExtras').value,
@@ -503,6 +594,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                             · Nº {member.employeeNumber}
                           </span>
                         ) : null}
+                        <span className="ml-2 text-[10px] font-normal normal-case tracking-normal text-[#f4d26a]">
+                          · {isFd ? `Fijo discontinuo (${vacAllowance} vac. + ${DEFAULT_AP_DAYS} AP)` : `Fijo (${vacAllowance} vac. + ${DEFAULT_AP_DAYS} AP)`}
+                        </span>
                       </th>
                     </tr>
                     <tr className="bg-[#edf3f1] border-b border-[#b9ccc7] text-[11px] font-semibold text-slate-800">
@@ -608,8 +702,17 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                     ? 'Horas extra anotadas en los turnos del cuadrante (se multiplican ×1,75; clic para ajustar o borrar para volver a automático)'
                                     : concept.isNightRow && isSynced
                                     ? 'Calculado desde el cuadrante (clic para ajustar manualmente)'
+                                    : concept.key === 'disfrutados'
+                                    ? (() => {
+                                        const pDays = syncedStatsByMemberMonth.get(`${member.id}__${mKey}`)?.pDays || 0;
+                                        return pDays > 0
+                                          ? `Horas disfrutadas por compensación de H.E. (${pDays} día(s) P en el cuadrante este mes · clic para editar)`
+                                          : 'Horas disfrutadas por compensación de H.E. (clic para editar)';
+                                      })()
                                     : concept.isVacRow && isSynced
-                                    ? 'Días de vacaciones (V) tomados según los turnos del cuadrante (clic para ajustar o borrar para volver a automático)'
+                                    ? 'Días de vacaciones (V) tomados según los turnos del cuadrante — sin incluir AP ni P (clic para ajustar o borrar para volver a automático)'
+                                    : concept.isApRow && isSynced
+                                    ? 'Día(s) de asuntos propios (AP) según el cuadrante — no incluye P (permiso retribuido por comp. H.E.) ni vacaciones'
                                     : 'Clic para editar'
                                 }
                                 className={`px-1 py-1 text-center font-mono-tabular border-r border-slate-200 ${
@@ -617,6 +720,8 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                 } ${
                                   concept.isExtraRow && isSynced
                                     ? 'bg-[#fef9e7] text-[#7c5800]'
+                                    : concept.isApRow && isSynced
+                                    ? 'bg-rose-50 text-rose-800'
                                     : (concept.isNightRow || concept.isVacRow) && isSynced
                                     ? 'bg-[#edf3f1]/70 text-[#004d43]'
                                     : ''
@@ -727,6 +832,15 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                   />
                                 )}
                               </div>
+                            ) : concept.hasAllowance === 'apAllowance' ? (
+                              <span
+                                className={`font-semibold ${
+                                  rowSum > DEFAULT_AP_DAYS ? 'text-rose-700' : 'text-rose-800'
+                                }`}
+                                title={`Asuntos propios independientes de las vacaciones (${DEFAULT_AP_DAYS} día anual)`}
+                              >
+                                {formatNum(Math.max(0, DEFAULT_AP_DAYS - rowSum))} / {DEFAULT_AP_DAYS}
+                              </span>
                             ) : (
                               ''
                             )}

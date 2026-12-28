@@ -25,6 +25,7 @@ export const NON_WORK_SHIFT_IDS = new Set([
   'estado_vacaciones',
   'estado_enfermo',
   'estado_asuntos',
+  'estado_ap',
   'estado_festivo',
   'estado_ls',
   'estado_be',
@@ -38,8 +39,9 @@ export const DEFAULT_ABSENCE_SHIFTS: ShiftType[] = [
   { id: 'estado_libre', name: 'Día libre', code: 'L', startTime: '00:00', endTime: '00:00', color: '#FFFFFF', minStaff: 0, maxStaff: 50, sortOrder: 4, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_vacaciones', name: 'Vacaciones', code: 'VAC', startTime: '00:00', endTime: '00:00', color: '#D8B4FE', minStaff: 0, maxStaff: 50, sortOrder: 5, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_enfermo', name: 'Enfermo', code: 'ENF', startTime: '00:00', endTime: '00:00', color: '#D1D5DB', minStaff: 0, maxStaff: 50, sortOrder: 6, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
-  { id: 'estado_asuntos', name: 'Asuntos propios', code: 'AP', startTime: '00:00', endTime: '00:00', color: '#DC2626', minStaff: 0, maxStaff: 50, sortOrder: 7, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
-  { id: 'estado_festivo', name: 'Día festivo', code: 'F', startTime: '00:00', endTime: '00:00', color: '#CFFAFE', minStaff: 0, maxStaff: 50, sortOrder: 8, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_asuntos', name: 'Permiso retribuido (comp. H.E.)', code: 'P', startTime: '00:00', endTime: '00:00', color: '#DC2626', minStaff: 0, maxStaff: 50, sortOrder: 7, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_ap', name: 'Asuntos propios', code: 'AP', startTime: '00:00', endTime: '00:00', color: '#DB2777', minStaff: 0, maxStaff: 50, sortOrder: 8, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_festivo', name: 'Día festivo', code: 'F', startTime: '00:00', endTime: '00:00', color: '#CFFAFE', minStaff: 0, maxStaff: 50, sortOrder: 9, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
 ];
 
 export const DEFAULT_SHIFTS: ShiftType[] = [
@@ -77,31 +79,32 @@ export const SSTT_ABSENCE_SHIFTS: ShiftType[] = [
   { id: 'estado_vacaciones', name: 'Vacaciones', code: 'V', startTime: '00:00', endTime: '00:00', color: '#D8B4FE', minStaff: 0, maxStaff: 50, sortOrder: 16, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_enfermo', name: 'Baja médica', code: 'IT', startTime: '00:00', endTime: '00:00', color: '#D1D5DB', minStaff: 0, maxStaff: 50, sortOrder: 17, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_festivo', name: 'Festivo', code: 'F', startTime: '00:00', endTime: '00:00', color: '#CFFAFE', minStaff: 0, maxStaff: 50, sortOrder: 18, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
-  { id: 'estado_asuntos', name: 'Permiso retribuido', code: 'P', startTime: '00:00', endTime: '00:00', color: '#DC2626', minStaff: 0, maxStaff: 50, sortOrder: 19, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_asuntos', name: 'Permiso retribuido (comp. H.E.)', code: 'P', startTime: '00:00', endTime: '00:00', color: '#DC2626', minStaff: 0, maxStaff: 50, sortOrder: 19, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_ls', name: 'Liberado Sindical', code: 'LS', startTime: '00:00', endTime: '00:00', color: '#E0F2FE', minStaff: 0, maxStaff: 50, sortOrder: 20, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_be', name: 'Baja empresa', code: 'BE', startTime: '00:00', endTime: '00:00', color: '#D1D5DB', minStaff: 0, maxStaff: 50, sortOrder: 21, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_curso', name: 'Curso de formación', code: 'C', startTime: '00:00', endTime: '00:00', color: '#E0E7FF', minStaff: 0, maxStaff: 50, sortOrder: 22, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_sfd', name: 'Salida F. discontinuo', code: 'SFD', startTime: '00:00', endTime: '00:00', color: '#D1D5DB', minStaff: 0, maxStaff: 50, sortOrder: 23, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_ert', name: 'ERTE', code: 'ERT', startTime: '00:00', endTime: '00:00', color: '#D1D5DB', minStaff: 0, maxStaff: 50, sortOrder: 24, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_ai', name: 'Ausencia injustificada', code: 'AI', startTime: '00:00', endTime: '00:00', color: '#450A0A', minStaff: 0, maxStaff: 50, sortOrder: 25, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_ap', name: 'Asuntos propios', code: 'AP', startTime: '00:00', endTime: '00:00', color: '#DB2777', minStaff: 0, maxStaff: 50, sortOrder: 26, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
 ];
 
 export const SSTT_SHIFTS: ShiftType[] = [...SSTT_WORK_SHIFTS, ...SSTT_ABSENCE_SHIFTS];
 
 export const SSTT_MEMBERS: Array<Omit<TeamMember, 'ownerId'>> = [
-  { id: 'sstt_1', name: 'Fernando Guzman', role: 'Responsable SSTT', employeeNumber: '96519', vacationAllowance: 31, allowedShiftIds: ['turno_manana', 'turno_guardia'], preferredShiftIds: ['turno_manana'], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 0, active: true },
-  { id: 'sstt_2', name: 'Miguel Acevedo', role: 'Técnico/a SSTT', employeeNumber: '219864', vacationAllowance: 51, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 1, active: true },
-  { id: 'sstt_3', name: 'Juan Miguel Galán', role: 'Técnico/a SSTT', employeeNumber: '219860', vacationAllowance: 51, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 2, active: true },
-  { id: 'sstt_4', name: 'Cayetano Alarcón', role: 'Técnico/a SSTT', employeeNumber: '219861', vacationAllowance: 51, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 3, active: true },
-  { id: 'sstt_5', name: 'Jose Carlos Gómez Gago', role: 'Técnico/a SSTT', employeeNumber: '219862', vacationAllowance: 51, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 4, active: true },
-  { id: 'sstt_6', name: 'Julio Quintana', role: 'Técnico/a SSTT', employeeNumber: '219865', vacationAllowance: 51, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 5, active: true },
-  { id: 'sstt_7', name: 'Cristobal Vázquez', role: 'Técnico/a SSTT', employeeNumber: '219866', vacationAllowance: 51, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 6, active: true },
+  { id: 'sstt_1', name: 'Fernando Guzman', role: 'Responsable SSTT', employeeNumber: '96519', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_guardia'], preferredShiftIds: ['turno_manana'], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 0, active: true },
+  { id: 'sstt_2', name: 'Miguel Acevedo', role: 'Técnico/a SSTT', employeeNumber: '219864', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 1, active: true },
+  { id: 'sstt_3', name: 'Juan Miguel Galán', role: 'Técnico/a SSTT', employeeNumber: '219860', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 2, active: true },
+  { id: 'sstt_4', name: 'Cayetano Alarcón', role: 'Técnico/a SSTT', employeeNumber: '219861', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 3, active: true },
+  { id: 'sstt_5', name: 'Jose Carlos Gómez Gago', role: 'Técnico/a SSTT', employeeNumber: '219862', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 4, active: true },
+  { id: 'sstt_6', name: 'Julio Quintana', role: 'Técnico/a SSTT', employeeNumber: '219865', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 5, active: true },
+  { id: 'sstt_7', name: 'Cristobal Vázquez', role: 'Técnico/a SSTT', employeeNumber: '219866', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 6, active: true },
   { id: 'sstt_8', name: 'Norberto Madoi', role: 'Técnico/a SSTT Fijo Discontinuo', employeeNumber: '220962', vacationAllowance: 42, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'FD', sortOrder: 7, active: true },
   { id: 'sstt_9', name: 'Iván Aragón', role: 'Técnico/a SSTT Fijo Discontinuo', employeeNumber: '219868', vacationAllowance: 42, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'FD', sortOrder: 8, active: true },
-  { id: 'sstt_10', name: 'Angel Lasheras', role: 'Piscinero', employeeNumber: '218161', vacationAllowance: 26, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina', sortOrder: 9, active: true },
-  { id: 'sstt_12', name: 'Alejandro Mingorance', role: 'Piscinero', employeeNumber: '219869', vacationAllowance: 26, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina', sortOrder: 10, active: true },
-  { id: 'sstt_13', name: 'Frederic Perrín', role: 'Piscinero', employeeNumber: '219867', vacationAllowance: 26, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina', sortOrder: 11, active: true },
-  { id: 'sstt_14', name: 'Kevin García', role: 'Piscinero', employeeNumber: '', vacationAllowance: 26, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina · Cobertura fines de semana', sortOrder: 12, active: true },
+  { id: 'sstt_10', name: 'Angel Lasheras', role: 'Piscinero', employeeNumber: '218161', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina', sortOrder: 9, active: true },
+  { id: 'sstt_12', name: 'Alejandro Mingorance', role: 'Piscinero', employeeNumber: '219869', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina', sortOrder: 10, active: true },
+  { id: 'sstt_13', name: 'Frederic Perrín', role: 'Piscinero', employeeNumber: '219867', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina', sortOrder: 11, active: true },
+  { id: 'sstt_14', name: 'Kevin García', role: 'Piscinero', employeeNumber: '', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina · Cobertura fines de semana', sortOrder: 12, active: true },
 ];
 
 export const DEFAULT_SSTT_RULES: import('../types').GroupRuleProfile = {
@@ -578,12 +581,15 @@ export function getShiftVisualStyle(shift?: ShiftType | null): ShiftVisualStyle 
     return buildShiftStyle('#4ADE80', '#052E16', '#14532D', '#16A34A');
   }
 
-  // Asuntos propios / Permisos retribuidos -> fondo rojo
+  // Asuntos propios (AP, 1 día anual independiente) -> rosa/magenta claro
+  if (id === 'estado_ap' || code === 'AP' || nameNorm.includes('asuntos propios')) {
+    return buildShiftStyle('#FCE7F3', '#9D174D', '#BE185D', '#DB2777');
+  }
+
+  // Permisos retribuidos (P, por compensación de horas extras) -> fondo rojo
   if (
     id === 'estado_asuntos' ||
-    code === 'AP' ||
     code === 'P' ||
-    nameNorm.includes('asuntos') ||
     nameNorm.includes('permiso')
   ) {
     return buildShiftStyle('#DC2626', '#FFFFFF', '#FEE2E2', '#B91C1C');
@@ -722,6 +728,51 @@ export function vacationPlanIdFromYearMember(year: number, memberId: string): st
   return sanitizeId(`vac${year}_${memberId}`);
 }
 
+export const DEFAULT_FIJO_VACATION_DAYS = 50;
+export const DEFAULT_FD_VACATION_DAYS = 42;
+export const DEFAULT_AP_DAYS = 1;
+
+const LEGACY_VAC_ALLOWANCE_VALUES = new Set([51, 31, 30, 26]);
+
+export function isFijoDiscontinuoMember(
+  member?: { role?: string | null; notes?: string | null } | null
+): boolean {
+  if (!member) return false;
+  const txt = `${member.role || ''} ${member.notes || ''}`
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return txt.includes('discontinuo') || /\bfd\b/.test(txt) || /\bsfd\b/.test(txt);
+}
+
+export function getMemberContractVacationDays(
+  member?: { role?: string | null; notes?: string | null } | null
+): number {
+  return isFijoDiscontinuoMember(member) ? DEFAULT_FD_VACATION_DAYS : DEFAULT_FIJO_VACATION_DAYS;
+}
+
+/**
+ * Resolves a member's annual vacation allowance (excluding the separate 1 AP day).
+ * Automatically maps legacy bundled/placeholder defaults (51, 31, 30, 26) to the
+ * contract allowance (50 fijo / 42 fijo discontinuo) while respecting any other custom value.
+ */
+export function resolveMemberVacationAllowance(
+  member?: { role?: string | null; notes?: string | null; vacationAllowance?: number } | null,
+  ledgerVacAllowance?: number
+): number {
+  const contractDefault = getMemberContractVacationDays(member);
+  const raw =
+    typeof ledgerVacAllowance === 'number'
+      ? ledgerVacAllowance
+      : typeof member?.vacationAllowance === 'number'
+      ? member.vacationAllowance
+      : undefined;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || LEGACY_VAC_ALLOWANCE_VALUES.has(raw)) {
+    return contractDefault;
+  }
+  return raw;
+}
+
 export function createEmptyLedger(year: number, member: TeamMember, ownerId = ''): AnnualHourLedger {
   return {
     id: ledgerIdFromYearMember(year, member.id),
@@ -729,7 +780,7 @@ export function createEmptyLedger(year: number, member: TeamMember, ownerId = ''
     year,
     memberId: member.id,
     fuerzasMayorAllowance: 32,
-    vacacionesAllowance: typeof member.vacationAllowance === 'number' ? member.vacationAllowance : 50,
+    vacacionesAllowance: resolveMemberVacationAllowance(member),
     apDate: '',
     observations: '',
     months: {},
@@ -742,6 +793,37 @@ export function normalizeCodeKey(code?: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
     .trim();
+}
+
+/**
+ * Matches ONLY "Asuntos propios" (AP), strictly separate from "Permiso retribuido" (P, comp. H.E.).
+ */
+export function isApShift(shift?: Pick<ShiftType, 'id' | 'code' | 'name'> | null): boolean {
+  if (!shift) return false;
+  const id = String(shift.id || '');
+  const code = normalizeCodeKey(shift.code);
+  const nameNorm = String(shift.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (id === 'estado_ap') return true;
+  if (code === 'AP') return true;
+  if (nameNorm.includes('asuntos propios')) return true;
+  return false;
+}
+
+/**
+ * Matches ONLY "Permiso retribuido" (P — compensación de horas extras), separate from AP.
+ */
+export function isPermisoRetribuidoShift(shift?: Pick<ShiftType, 'id' | 'code' | 'name'> | null): boolean {
+  if (!shift || isApShift(shift)) return false;
+  const id = String(shift.id || '');
+  const code = normalizeCodeKey(shift.code);
+  const nameNorm = String(shift.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return id === 'estado_asuntos' || code === 'P' || nameNorm.includes('permiso');
 }
 
 export function isPiscinaShift(shift?: ShiftType | null): boolean {

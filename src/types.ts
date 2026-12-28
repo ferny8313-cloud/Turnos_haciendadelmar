@@ -101,6 +101,7 @@ export type AccountingConceptKey =
   | 'disfrutados'
   | 'fuerzasMayor'
   | 'vacaciones'
+  | 'asuntosPropios'
   | 'bajasHoras'
   | 'formacion'
   | 'ccooHoras'
@@ -112,6 +113,7 @@ export interface AnnualMonthHours {
   disfrutados?: number;
   fuerzasMayor?: number;
   vacaciones?: number;
+  asuntosPropios?: number;
   bajasHoras?: number;
   formacion?: number;
   ccooHoras?: number;

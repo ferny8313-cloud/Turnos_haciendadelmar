@@ -9,6 +9,7 @@ import {
   getMemberFteWeight,
   getShiftVisualStyle,
   isAbsenceShift,
+  isApShift,
   isLeaderMember,
   isPiscinaShift,
   isPiscineroMember,
@@ -16,6 +17,7 @@ import {
   MonthWeekRow,
   normalizeCodeKey,
   parseIsoDate,
+  resolveMemberVacationAllowance,
   sortTeamMembers,
 } from '../utils/dateAndShift';
 import { RoleBadge } from './RoleBadge';
@@ -911,10 +913,10 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#004d43]" title="Turnos de noche">N</th>
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#004d43]" title="Horas nocturnas en el mes">Noct.</th>
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#946800]" title="Horas extra anotadas en los turnos del mes (×1,75 en Contabilidad)">H.Ext.</th>
-                  <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#7c9c96]" title="Bolsa anual de vacaciones">Bolsa</th>
+                  <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#7c9c96]" title="Bolsa anual de vacaciones (50 fijo / 42 fijo discontinuo · aparte 1 día AP)">Bolsa</th>
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#7c9c96]" title="Vacaciones usadas en el mes">Vac.</th>
                   <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#7c9c96]" title="Vacaciones restantes">Rest.</th>
-                  <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#004d43]" title="Permiso / Asuntos propios">AP</th>
+                  <th className="px-2 py-2 text-center border-r border-[#027868] bg-[#004d43]" title="Asuntos propios (AP) — aparte de P (permiso por comp. H.E.)">AP</th>
                   <th className="px-2 py-2 text-center bg-[#004d43]" title="Ausencia injustificada">AI</th>
                 </>
               ) : (
@@ -963,7 +965,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                         if (code === 'N') nocheCount += 1;
                       } else {
                         if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') vacCount += 1;
-                        if (code === 'AP' || code === 'P' || sh.id === 'estado_asuntos') apCount += 1;
+                        if (isApShift(sh)) apCount += 1;
                         if (code === 'AI' || sh.id === 'estado_ai') aiCount += 1;
                       }
                       nightHours += computeShiftNightHours(sh, member);
@@ -1083,7 +1085,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                   );
                 });
 
-                const bolsaVac = typeof member.vacationAllowance === 'number' ? member.vacationAllowance : 30;
+                const bolsaVac = resolveMemberVacationAllowance(member);
                 const vacRest = Math.max(0, bolsaVac - vacCount);
                 const isPiscinero = isPiscineroMember(member);
                 const showPoolHeader =
