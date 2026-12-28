@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
 import { Team, TeamMember, TeamWorkspace } from '../types';
-import { DAYS, getShiftVisualStyle, isAbsenceShift, sortTeamMembers } from '../utils/dateAndShift';
+import {
+  DAYS,
+  getMemberContractLabel,
+  getMemberContractType,
+  getShiftVisualStyle,
+  isAbsenceShift,
+  resolveMemberVacationAllowance,
+  sortTeamMembers,
+} from '../utils/dateAndShift';
 import { RoleBadge } from './RoleBadge';
 
 interface TeamTabProps {
@@ -234,11 +242,24 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                             Nº {member.employeeNumber}
                           </span>
                         )}
-                        {typeof member.vacationAllowance === 'number' && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-mono-tabular text-emerald-800">
-                            Bolsa vac: {member.vacationAllowance}d
-                          </span>
-                        )}
+                        {(() => {
+                          const cType = getMemberContractType(member);
+                          if (cType === 'fijo') return null;
+                          const badgeCls =
+                            cType === 'fijo_discontinuo'
+                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                              : cType === 'prejubilacion'
+                              ? 'bg-sky-50 border-sky-200 text-sky-800'
+                              : 'bg-purple-50 border-purple-200 text-purple-800';
+                          return (
+                            <span className={`px-1.5 py-0.5 rounded border text-[11px] font-medium ${badgeCls}`}>
+                              {getMemberContractLabel(member)}
+                            </span>
+                          );
+                        })()}
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-mono-tabular text-emerald-800">
+                          Bolsa vac: {resolveMemberVacationAllowance(member)}d
+                        </span>
                         {!member.active && (
                           <span className="text-[11px] font-medium text-slate-500">(Inactivo)</span>
                         )}

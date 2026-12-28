@@ -102,9 +102,9 @@ export const SSTT_MEMBERS: Array<Omit<TeamMember, 'ownerId'>> = [
   { id: 'sstt_8', name: 'Norberto Madoi', role: 'Técnico/a SSTT Fijo Discontinuo', employeeNumber: '220962', vacationAllowance: 42, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'FD', sortOrder: 7, active: true },
   { id: 'sstt_9', name: 'Iván Aragón', role: 'Técnico/a SSTT Fijo Discontinuo', employeeNumber: '219868', vacationAllowance: 42, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'FD', sortOrder: 8, active: true },
   { id: 'sstt_10', name: 'Angel Lasheras', role: 'Piscinero', employeeNumber: '218161', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina', sortOrder: 9, active: true },
-  { id: 'sstt_12', name: 'Alejandro Mingorance', role: 'Piscinero', employeeNumber: '219869', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina', sortOrder: 10, active: true },
-  { id: 'sstt_13', name: 'Frederic Perrín', role: 'Piscinero', employeeNumber: '219867', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina', sortOrder: 11, active: true },
-  { id: 'sstt_14', name: 'Kevin García', role: 'Piscinero', employeeNumber: '', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina · Cobertura fines de semana', sortOrder: 12, active: true },
+  { id: 'sstt_12', name: 'Alejandro Mingorance', role: 'Piscinero Fijo Discontinuo', employeeNumber: '219869', vacationAllowance: 42, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'FD · Rotación independiente Piscina', sortOrder: 10, active: true },
+  { id: 'sstt_13', name: 'Frederic Perrín', role: 'Piscinero', employeeNumber: '219867', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina · Cobertura prejubilación', sortOrder: 11, active: true },
+  { id: 'sstt_14', name: 'Kevin García', role: 'Piscinero', employeeNumber: '', vacationAllowance: 50, allowedShiftIds: [...PISCINA_SHIFT_IDS], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: 'Rotación independiente Piscina · Cobertura fines de semana · Contrato sustitución de vacaciones', sortOrder: 12, active: true },
 ];
 
 export const DEFAULT_SSTT_RULES: import('../types').GroupRuleProfile = {
@@ -221,6 +221,7 @@ export const COMMON_ROLE_SUGGESTIONS = [
   'Técnico/a SSTT',
   'Técnico/a SSTT Fijo Discontinuo',
   'Piscinero',
+  'Piscinero Fijo Discontinuo',
   'Encargado/a',
   'Oficial',
   'Operario/a',
@@ -734,30 +735,115 @@ export const DEFAULT_AP_DAYS = 1;
 
 const LEGACY_VAC_ALLOWANCE_VALUES = new Set([51, 31, 30, 26]);
 
-export function isFijoDiscontinuoMember(
-  member?: { role?: string | null; notes?: string | null } | null
-): boolean {
-  if (!member) return false;
+export type MemberContractType =
+  | 'fijo_discontinuo'
+  | 'prejubilacion'
+  | 'sustitucion_vacaciones'
+  | 'fijo';
+
+export function getMemberContractType(
+  member?: { name?: string | null; role?: string | null; notes?: string | null } | null
+): MemberContractType {
+  if (!member) return 'fijo';
   const txt = `${member.role || ''} ${member.notes || ''}`
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
-  return txt.includes('discontinuo') || /\bfd\b/.test(txt) || /\bsfd\b/.test(txt);
+  const nameNorm = String(member.name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (txt.includes('discontinuo') || /\bfd\b/.test(txt) || /\bsfd\b/.test(txt)) {
+    return 'fijo_discontinuo';
+  }
+  if (txt.includes('prejubilac') || txt.includes('relevo')) {
+    return 'prejubilacion';
+  }
+  if (txt.includes('sustituc') && txt.includes('vacac')) {
+    return 'sustitucion_vacaciones';
+  }
+  if (nameNorm.includes('mingorance')) {
+    return 'fijo_discontinuo';
+  }
+  if (nameNorm.includes('frederic') || nameNorm.includes('perrin')) {
+    return 'prejubilacion';
+  }
+  if (nameNorm.includes('kevin')) {
+    return 'sustitucion_vacaciones';
+  }
+  return 'fijo';
+}
+
+export function getMemberContractLabel(
+  member?: { name?: string | null; role?: string | null; notes?: string | null } | null
+): string {
+  switch (getMemberContractType(member)) {
+    case 'fijo_discontinuo':
+      return 'Fijo discontinuo';
+    case 'prejubilacion':
+      return 'Cobertura prejubilación';
+    case 'sustitucion_vacaciones':
+      return 'Sustitución de vacaciones';
+    default:
+      return 'Fijo';
+  }
+}
+
+export function getSuggestedContractUpdate(
+  member?: { name?: string | null; role?: string | null; notes?: string | null } | null
+): { role?: string; notes?: string } | null {
+  if (!member) return null;
+  const roleStr = String(member.role || '').trim();
+  const notesStr = String(member.notes || '').trim();
+  const roleNorm = roleStr.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const notesNorm = notesStr.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const nameNorm = String(member.name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+  const patch: { role?: string; notes?: string } = {};
+  if (nameNorm.includes('mingorance')) {
+    if (!roleNorm || roleNorm === 'piscinero') {
+      patch.role = 'Piscinero Fijo Discontinuo';
+    }
+    if (!notesNorm.includes('discontinuo') && !/\bfd\b/.test(notesNorm)) {
+      patch.notes = notesStr ? `FD · ${notesStr}` : 'FD · Rotación independiente Piscina';
+    }
+  } else if (nameNorm.includes('frederic') || nameNorm.includes('perrin')) {
+    if (!notesNorm.includes('prejubilac') && !notesNorm.includes('relevo')) {
+      patch.notes = notesStr
+        ? `${notesStr} · Cobertura prejubilación`
+        : 'Rotación independiente Piscina · Cobertura prejubilación';
+    }
+  } else if (nameNorm.includes('kevin')) {
+    if (!notesNorm.includes('sustituc')) {
+      patch.notes = notesStr
+        ? `${notesStr} · Contrato sustitución de vacaciones`
+        : 'Rotación independiente Piscina · Cobertura fines de semana · Contrato sustitución de vacaciones';
+    }
+  }
+  return patch.role || patch.notes ? patch : null;
+}
+
+export function isFijoDiscontinuoMember(
+  member?: { name?: string | null; role?: string | null; notes?: string | null } | null
+): boolean {
+  return getMemberContractType(member) === 'fijo_discontinuo';
 }
 
 export function getMemberContractVacationDays(
-  member?: { role?: string | null; notes?: string | null } | null
+  member?: { name?: string | null; role?: string | null; notes?: string | null } | null
 ): number {
   return isFijoDiscontinuoMember(member) ? DEFAULT_FD_VACATION_DAYS : DEFAULT_FIJO_VACATION_DAYS;
 }
 
 /**
  * Resolves a member's annual vacation allowance (excluding the separate 1 AP day).
- * Automatically maps legacy bundled/placeholder defaults (51, 31, 30, 26) to the
- * contract allowance (50 fijo / 42 fijo discontinuo) while respecting any other custom value.
+ * Automatically maps legacy bundled/placeholder defaults (51, 31, 30, 26) — and 50 for
+ * fijo discontinuo workers previously stored as fijo — to the contract allowance
+ * (50 fijo / 42 fijo discontinuo) while respecting any other custom value.
  */
 export function resolveMemberVacationAllowance(
-  member?: { role?: string | null; notes?: string | null; vacationAllowance?: number } | null,
+  member?: { name?: string | null; role?: string | null; notes?: string | null; vacationAllowance?: number } | null,
   ledgerVacAllowance?: number
 ): number {
   const contractDefault = getMemberContractVacationDays(member);
@@ -767,7 +853,13 @@ export function resolveMemberVacationAllowance(
       : typeof member?.vacationAllowance === 'number'
       ? member.vacationAllowance
       : undefined;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || LEGACY_VAC_ALLOWANCE_VALUES.has(raw)) {
+  if (
+    typeof raw !== 'number' ||
+    !Number.isFinite(raw) ||
+    raw <= 0 ||
+    LEGACY_VAC_ALLOWANCE_VALUES.has(raw) ||
+    (contractDefault === DEFAULT_FD_VACATION_DAYS && raw === DEFAULT_FIJO_VACATION_DAYS)
+  ) {
     return contractDefault;
   }
   return raw;

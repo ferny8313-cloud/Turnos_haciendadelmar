@@ -117,6 +117,7 @@ import {
   formatWeekLabel,
   FULL_MONTHS,
   getMemberContractVacationDays,
+  getSuggestedContractUpdate,
   getMondayIso,
   getWeeksInMonth,
   isAbsenceShift,
@@ -2128,9 +2129,16 @@ function TurnosProApp() {
     if (user.isLocalDemo) {
       const storeWs = localStoreRef.current.workspaces[teamId];
       if (!storeWs) return;
-      storeWs.teamMembers = storeWs.teamMembers.map(m =>
-        m.active ? { ...m, vacationAllowance: getMemberContractVacationDays(m) } : m
-      );
+      storeWs.teamMembers = storeWs.teamMembers.map(m => {
+        if (!m.active) return m;
+        const patch = getSuggestedContractUpdate(m);
+        return {
+          ...m,
+          ...(patch?.role ? { role: patch.role } : {}),
+          ...(patch?.notes ? { notes: patch.notes } : {}),
+          vacationAllowance: getMemberContractVacationDays(m),
+        };
+      });
       if (!storeWs.ledgers) storeWs.ledgers = [];
       active.forEach(m => {
         const expected = getMemberContractVacationDays(m);
@@ -2147,19 +2155,20 @@ function TurnosProApp() {
     const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
     active.forEach(m => {
       const expected = getMemberContractVacationDays(m);
-      if (m.vacationAllowance !== expected) {
+      const patch = getSuggestedContractUpdate(m);
+      if (m.vacationAllowance !== expected || patch) {
         const cleanMember: TeamMember = {
           id: sanitizeId(m.id),
           ownerId: user.uid,
           name: clampStr(m.name, 80),
-          role: clampStr(m.role, 60),
+          role: clampStr(patch?.role || m.role, 60),
           employeeNumber: '',
           vacationAllowance: expected,
           allowedShiftIds: (m.allowedShiftIds || []).slice(0, 30),
           preferredShiftIds: (m.preferredShiftIds || []).slice(0, 30),
           unavailableDays: (m.unavailableDays || []).slice(0, 7),
           maxWeeklyShifts: Math.max(1, Math.min(7, Number(m.maxWeeklyShifts || 5))),
-          notes: clampStr(m.notes || '', 500),
+          notes: clampStr(patch?.notes ?? (m.notes || ''), 500),
           sortOrder: typeof m.sortOrder === 'number' ? m.sortOrder : 0,
           active: m.active !== false,
         };

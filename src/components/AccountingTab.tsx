@@ -13,10 +13,11 @@ import {
   computeShiftNightHours,
   createEmptyLedger,
   DEFAULT_AP_DAYS,
+  getMemberContractLabel,
   getMemberContractVacationDays,
+  getSuggestedContractUpdate,
   isAbsenceShift,
   isApShift,
-  isFijoDiscontinuoMember,
   isPermisoRetribuidoShift,
   ledgerIdFromYearMember,
   MONTH_KEYS,
@@ -214,7 +215,8 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       );
       const storedMemberVal = typeof m.vacationAllowance === 'number' ? m.vacationAllowance : undefined;
       const storedLedgerVal = typeof ledger?.vacacionesAllowance === 'number' ? ledger.vacacionesAllowance : undefined;
-      return storedMemberVal !== expected || (ledger !== undefined && storedLedgerVal !== expected);
+      const hasContractPatch = Boolean(getSuggestedContractUpdate(m));
+      return storedMemberVal !== expected || (ledger !== undefined && storedLedgerVal !== expected) || hasContractPatch;
     }).length;
   }, [members, ws.ledgers, year]);
 
@@ -484,9 +486,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       {!readOnly && onSyncContractAllowances && mismatchedMembersCount > 0 && (
         <div className="bg-[#fef9e7] border border-[#c59316]/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="text-[#7c5800]">
-            <strong>Bolsas desactualizadas en la base de datos:</strong> {mismatchedMembersCount}{' '}
-            {mismatchedMembersCount === 1 ? 'trabajador tiene' : 'trabajadores tienen'} guardados valores antiguos (ej. 51, 31, 30 o 26 días). La vista ya aplica{' '}
-            <strong>50 vac. + 1 AP</strong> (fijos) y <strong>42 vac. + 1 AP</strong> (fijos discontinuos).
+            <strong>Bolsas o contratos desactualizados en la base de datos:</strong> {mismatchedMembersCount}{' '}
+            {mismatchedMembersCount === 1 ? 'trabajador tiene' : 'trabajadores tienen'} datos pendientes de guardar. La vista ya aplica{' '}
+            <strong>50 vac. + 1 AP</strong> (fijos), <strong>42 vac. + 1 AP</strong> (fijos discontinuos, incluido Alejandro Mingorance) y los contratos de Frederic y Kevin.
           </div>
           <button
             type="button"
@@ -557,7 +559,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         <div className="space-y-5">
           {visibleMembers.map((member, mIdx) => {
             const ledger = getLedgerForMember(member);
-            const isFd = isFijoDiscontinuoMember(member);
+            const contractLabel = getMemberContractLabel(member);
             const autoApDate = getEffectiveApDateText(ledger, member.id);
             const apVal = draftApDates[member.id] ?? autoApDate ?? '';
             const fmAllowance = draftAllowances[`${member.id}_fm`] ?? ledger.fuerzasMayorAllowance ?? 32;
@@ -595,7 +597,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                           </span>
                         ) : null}
                         <span className="ml-2 text-[10px] font-normal normal-case tracking-normal text-[#f4d26a]">
-                          · {isFd ? `Fijo discontinuo (${vacAllowance} vac. + ${DEFAULT_AP_DAYS} AP)` : `Fijo (${vacAllowance} vac. + ${DEFAULT_AP_DAYS} AP)`}
+                          · {contractLabel} ({vacAllowance} vac. + {DEFAULT_AP_DAYS} AP)
                         </span>
                       </th>
                     </tr>
