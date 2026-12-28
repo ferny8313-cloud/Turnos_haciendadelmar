@@ -6,6 +6,7 @@ import {
   computeShiftNightHours,
   DAYS,
   formatHoursLabel,
+  getMemberFteWeight,
   getShiftVisualStyle,
   isAbsenceShift,
   isLeaderMember,
@@ -52,6 +53,7 @@ interface MonthlyGridProps {
   onLoadJanuary2027: () => Promise<void> | void;
   onOpenPlanMonth: () => void;
   onOpenImportExcel: () => void;
+  onOpenAssignMemberMonth: (memberId?: string) => void;
   readOnly?: boolean;
 }
 
@@ -81,6 +83,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
   onLoadJanuary2027,
   onOpenPlanMonth,
   onOpenImportExcel,
+  onOpenAssignMemberMonth,
   readOnly = false,
 }) => {
   const [qName, setQName] = useState('');
@@ -184,13 +187,25 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
 
   const memberById = new Map(activeMembers.map(m => [m.id, m]));
 
+  const totalGrossFte = Math.round(activeMembers.reduce((acc, m) => acc + getMemberFteWeight(m), 0) * 100) / 100;
+  const hasReducedMember = activeMembers.some(m => getMemberFteWeight(m) < 1);
+  const reducedMembersTooltip = activeMembers
+    .filter(m => getMemberFteWeight(m) < 1)
+    .map(m => `${m.name} (${String(getMemberFteWeight(m)).replace('.', ',')} · 32 h/sem)`)
+    .join(', ');
+
+  const formatHeadcount = (n: number) => {
+    const rounded = Math.round(Number(n || 0) * 100) / 100;
+    return Number.isInteger(rounded) ? String(rounded) : String(rounded).replace('.', ',');
+  };
+
   const computeDailyKpis = (d: (typeof monthDays)[number]) => {
     const wEntries = (teamMonthEntries[d.weekId] || []).filter(e => e.dayIndex === d.dayIndex);
     let bajaMedica = 0;
     let descanso = 0;
     let liberados = 0;
     let vacaciones = 0;
-    let salidaFdOrErte = 0;
+    let salidaFdOrErteFte = 0;
     let responsables = 0;
     let manana = 0;
     let guardiaManana = 0;
@@ -210,7 +225,9 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
         else if (code === 'D' || code === 'L' || sh.id === 'estado_libre') descanso += 1;
         else if (code === 'LS') liberados += 1;
         else if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') vacaciones += 1;
-        else if (code === 'SFD' || code === 'SDF' || code === 'ERT') salidaFdOrErte += 1;
+        else if (code === 'SFD' || code === 'SDF' || code === 'ERT') {
+          salidaFdOrErteFte += getMemberFteWeight(member);
+        }
         return;
       }
 
@@ -235,7 +252,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
       else if (code === 'M') manana += 1;
     });
 
-    const plantillaBruta = Math.max(0, activeMembers.length - salidaFdOrErte);
+    const plantillaBruta = Math.max(0, Math.round((totalGrossFte - salidaFdOrErteFte) * 100) / 100);
     return {
       bajaMedica,
       descanso,
@@ -255,10 +272,14 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
   const dailyKpis = monthDays.map(computeDailyKpis);
   const inMonthIndices = monthDays.map((d, idx) => (d.inMonth ? idx : -1)).filter(idx => idx >= 0);
   const avgBruta = inMonthIndices.length
-    ? (inMonthIndices.reduce((acc, idx) => acc + dailyKpis[idx].plantillaBruta, 0) / inMonthIndices.length).toFixed(1)
+    ? (inMonthIndices.reduce((acc, idx) => acc + dailyKpis[idx].plantillaBruta, 0) / inMonthIndices.length)
+        .toFixed(1)
+        .replace('.', ',')
     : '0';
   const avgActiva = inMonthIndices.length
-    ? (inMonthIndices.reduce((acc, idx) => acc + dailyKpis[idx].activeWorkers, 0) / inMonthIndices.length).toFixed(1)
+    ? (inMonthIndices.reduce((acc, idx) => acc + dailyKpis[idx].activeWorkers, 0) / inMonthIndices.length)
+        .toFixed(1)
+        .replace('.', ',')
     : '0';
 
   const summaryRowsConfig: Array<{
@@ -342,6 +363,14 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                 className="px-2.5 py-1 border border-[#006356]/40 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#dfebe7] font-semibold cursor-pointer"
               >
                 Importar Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenAssignMemberMonth()}
+                title="Asignar un mismo turno o estado (baja, SFD, vacaciones...) a todo el mes de un trabajador"
+                className="px-2.5 py-1 border border-[#006356]/40 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#dfebe7] font-semibold cursor-pointer"
+              >
+                Turno mes persona
               </button>
               <button
                 type="button"
@@ -718,7 +747,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
 
       {mobileView === 'person' && activeMobilePerson && (
         <div className="md:hidden space-y-2.5">
-          <div className="bg-white border border-[#d8e1de] rounded-xl p-3">
+          <div className="bg-white border border-[#d8e1de] rounded-xl p-3 space-y-2">
             <label className="flex flex-col gap-1 text-xs">
               <span className="text-slate-500 font-medium">Ver calendario de:</span>
               <select
@@ -733,6 +762,15 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                 ))}
               </select>
             </label>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => onOpenAssignMemberMonth(activeMobilePerson.id)}
+                className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-[#006356]/40 bg-[#edf3f1] text-[#004d43] text-xs font-semibold hover:bg-[#dfebe7] cursor-pointer"
+              >
+                Aplicar turno / baja a todo el mes
+              </button>
+            )}
           </div>
 
           <div className="bg-white border border-[#d8e1de] rounded-xl p-2.5 space-y-2">
@@ -1130,6 +1168,16 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                             <div className="text-[10px] text-[#006356]/80">Ver conteo</div>
                           )}
                         </button>
+                        {!readOnly && !sortMode && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenAssignMemberMonth(member.id)}
+                            title={`Asignar turno o estado a todo el mes de ${member.name}`}
+                            className="shrink-0 px-1.5 py-0.5 rounded border border-[#006356]/30 bg-white/80 hover:bg-[#006356] hover:text-white text-[9.5px] font-semibold text-[#006356] transition-colors cursor-pointer"
+                          >
+                            Mes
+                          </button>
+                        )}
                       </div>
                     </td>
                     {dayCells}
@@ -1213,6 +1261,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                   } text-[10px] text-slate-700`}
                 >
                   <td
+                    title={rowCfg.key === 'plantillaBruta' && hasReducedMember ? `Reducción de jornada aplicada: ${reducedMembersTooltip}` : undefined}
                     className={`sticky left-0 z-10 px-3 py-1.5 border-r border-slate-200 whitespace-nowrap ${
                       rowCfg.emphasis
                         ? 'bg-[#edf3f1] font-bold text-[#004d43]'
@@ -1230,7 +1279,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                           d.isWeekStartBoundary ? 'border-l-2 border-l-[#b9ccc7]' : ''
                         } ${!d.inMonth ? 'opacity-50' : ''} ${rowCfg.highlightColor || ''}`}
                       >
-                        {val > 0 ? val : <span className="text-slate-300">0</span>}
+                        {val > 0 ? formatHeadcount(val) : <span className="text-slate-300">0</span>}
                       </td>
                     );
                   })}
@@ -1238,7 +1287,18 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                     colSpan={extraColsCount}
                     className="px-2 py-1.5 text-left font-mono-tabular text-[10px] text-[#004d43] font-semibold"
                   >
-                    {rowCfg.avgText ? `Media mes: ${rowCfg.avgText}` : ''}
+                    {rowCfg.avgText ? (
+                      <span>
+                        Media mes: {rowCfg.avgText}
+                        {rowCfg.key === 'plantillaBruta' && hasReducedMember && (
+                          <span className="ml-1.5 font-normal text-[9px] text-slate-500">
+                            (incl. red. 20% → 0,8)
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      ''
+                    )}
                   </td>
                 </tr>
               ))

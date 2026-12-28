@@ -32,6 +32,11 @@ import {
   ShiftModal,
   TeamModal,
 } from './components/ActionModals';
+import {
+  AssignMemberMonthModal,
+  AssignMemberMonthParams,
+  AssignMemberMonthResult,
+} from './components/AssignMemberMonthModal';
 import { BackupModal, TurnosProBackupPayload } from './components/BackupModal';
 import { BalancePanelModal } from './components/BalancePanelModal';
 import { HistoryTab } from './components/HistoryTab';
@@ -428,6 +433,11 @@ function TurnosProApp() {
   const [aiByTeam, setAiByTeam] = useState<Record<string, AiTeamState>>({});
   const [cellPicker, setCellPicker] = useState<CellPickerState | null>(null);
   const [monthPicker, setMonthPicker] = useState<MonthPickerState | null>(null);
+  const [assignMemberMonthModal, setAssignMemberMonthModal] = useState<{
+    teamId: string;
+    memberId?: string;
+    initialShiftId?: string;
+  } | null>(null);
   const [aiWeeksModalTeamId, setAiWeeksModalTeamId] = useState<string | null>(null);
   const [aiWeeksModalTargetGroup, setAiWeeksModalTargetGroup] = useState<PlanTargetGroup>('all');
   const [monthPlanModalTeamId, setMonthPlanModalTeamId] = useState<string | null>(null);
@@ -1615,6 +1625,185 @@ function TurnosProApp() {
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, colPath);
     }
+  };
+
+  const assignShiftToMemberMonth = async (
+    teamId: string,
+    params: AssignMemberMonthParams
+  ): Promise<AssignMemberMonthResult> => {
+    if (!user || isReadOnly) return { updatedDays: 0, skippedDays: 0 };
+    const ws = workspaces[teamId];
+    if (!ws) return { updatedDays: 0, skippedDays: 0 };
+    const member = ws.teamMembers.find(m => m.id === params.memberId);
+    if (!member) return { updatedDays: 0, skippedDays: 0 };
+
+    const isClear = params.shiftTypeId === '__CLEAR__';
+    const shift = isClear ? null : ws.shiftTypes.find(s => s.id === params.shiftTypeId);
+    if (!isClear && !shift) return { updatedDays: 0, skippedDays: 0 };
+
+    const targetDays: Array<{
+      weekStart: string;
+      weekId: string;
+      weekLabel: string;
+      dayIndex: number;
+      dayNumber: number;
+    }> = [];
+    monthRows.forEach(row => {
+      row.dates.forEach(d => {
+        if (d.inMonth && d.dayNumber >= params.fromDay && d.dayNumber <= params.toDay) {
+          targetDays.push({
+            weekStart: row.weekStart,
+            weekId: row.weekId,
+            weekLabel: row.label,
+            dayIndex: d.dayIndex,
+            dayNumber: d.dayNumber,
+          });
+        }
+      });
+    });
+
+    if (targetDays.length === 0) return { updatedDays: 0, skippedDays: 0 };
+
+    const weekIds = Array.from(new Set(targetDays.map(d => d.weekId)));
+    const existingByWeek = await readTeamWeeksEntries(teamId, weekIds);
+
+    const cleanMemberId = sanitizeId(member.id);
+    const cleanMemberName = clampStr(member.name, 80);
+    const cleanShiftId = shift ? sanitizeId(shift.id) : '';
+    const cleanNote = clampStr(params.note || '', 300);
+
+    let updatedDays = 0;
+    let skippedDays = 0;
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      if (!store.entriesByTeamWeek[teamId]) store.entriesByTeamWeek[teamId] = {};
+      const touchedWeeks = new Map<string, { weekStart: string; weekLabel: string }>();
+
+      targetDays.forEach(d => {
+        const currentList = store.entriesByTeamWeek[teamId][d.weekId] || [];
+        const cellEntries = currentList.filter(
+          e => e.memberId === cleanMemberId && Number(e.dayIndex) === d.dayIndex
+        );
+        if (isClear) {
+          if (cellEntries.length === 0) return;
+          store.entriesByTeamWeek[teamId][d.weekId] = currentList.filter(
+            e => !(e.memberId === cleanMemberId && Number(e.dayIndex) === d.dayIndex)
+          );
+          updatedDays += 1;
+          return;
+        }
+        if (params.onlyEmpty && cellEntries.length > 0) {
+          skippedDays += 1;
+          return;
+        }
+        const entryId = sanitizeId(`${cleanMemberId}__d${d.dayIndex}__${cleanShiftId}`);
+        const filtered = currentList.filter(
+          e => !(e.memberId === cleanMemberId && Number(e.dayIndex) === d.dayIndex)
+        );
+        filtered.push({
+          id: entryId,
+          ownerId: user.uid,
+          weekId: d.weekId,
+          dayIndex: d.dayIndex,
+          shiftTypeId: cleanShiftId,
+          memberId: cleanMemberId,
+          memberName: cleanMemberName,
+          note: cleanNote,
+        });
+        store.entriesByTeamWeek[teamId][d.weekId] = filtered;
+        touchedWeeks.set(d.weekId, { weekStart: d.weekStart, weekLabel: d.weekLabel });
+        updatedDays += 1;
+      });
+
+      for (const w of touchedWeeks.values()) {
+        await ensureScheduleDoc(teamId, w.weekStart, w.weekLabel);
+      }
+      syncLocalDemoToReact(weekId, monthRows);
+      setEntriesMutationTick(t => t + 1);
+      if (updatedDays > 0) {
+        const rangeTxt = `días ${params.fromDay}–${params.toDay}`;
+        const summary = isClear
+          ? `Vaciados ${updatedDays} día(s) de ${member.name} (${rangeTxt})`
+          : `Asignado ${shift!.code} a ${member.name} en ${updatedDays} día(s) (${rangeTxt})`;
+        await logScheduleChange(teamId, isClear ? 'clear' : 'edit', summary, monthLabel);
+      }
+      return { updatedDays, skippedDays };
+    }
+
+    const touchedWeeks = new Map<string, { weekStart: string; weekLabel: string }>();
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    let firstErrorWeekId = weekIds[0];
+
+    targetDays.forEach(d => {
+      const currentList = existingByWeek[d.weekId] || [];
+      const cellEntries = currentList.filter(
+        e => e.memberId === cleanMemberId && Number(e.dayIndex) === d.dayIndex
+      );
+
+      if (isClear) {
+        if (cellEntries.length === 0) return;
+        cellEntries.forEach(e => {
+          ops.push(b => b.delete(entryDoc(user.uid, teamId, d.weekId, e.id)));
+        });
+        updatedDays += 1;
+        return;
+      }
+
+      if (params.onlyEmpty && cellEntries.length > 0) {
+        skippedDays += 1;
+        return;
+      }
+
+      const entryId = sanitizeId(`${cleanMemberId}__d${d.dayIndex}__${cleanShiftId}`);
+      cellEntries
+        .filter(e => e.id !== entryId)
+        .forEach(e => {
+          ops.push(b => b.delete(entryDoc(user.uid, teamId, d.weekId, e.id)));
+        });
+
+      const nextRecord: ScheduleEntry = {
+        id: entryId,
+        ownerId: user.uid,
+        weekId: d.weekId,
+        dayIndex: d.dayIndex,
+        shiftTypeId: cleanShiftId,
+        memberId: cleanMemberId,
+        memberName: cleanMemberName,
+        note: cleanNote,
+      };
+      ops.push(b => b.set(entryDoc(user.uid, teamId, d.weekId, entryId), nextRecord));
+      touchedWeeks.set(d.weekId, { weekStart: d.weekStart, weekLabel: d.weekLabel });
+      updatedDays += 1;
+    });
+
+    if (ops.length === 0) {
+      return { updatedDays: 0, skippedDays };
+    }
+
+    for (const w of touchedWeeks.values()) {
+      await ensureScheduleDoc(teamId, w.weekStart, w.weekLabel);
+    }
+
+    const CHUNK = 400;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + CHUNK).forEach(fn => fn(batch));
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, entriesColPath(user.uid, teamId, firstErrorWeekId));
+        throw err;
+      }
+    }
+
+    setEntriesMutationTick(t => t + 1);
+    const rangeTxt = `días ${params.fromDay}–${params.toDay}`;
+    const summary = isClear
+      ? `Vaciados ${updatedDays} día(s) de ${member.name} (${rangeTxt})`
+      : `Asignado ${shift!.code} a ${member.name} en ${updatedDays} día(s) (${rangeTxt})`;
+    await logScheduleChange(teamId, isClear ? 'clear' : 'edit', summary, monthLabel);
+    return { updatedDays, skippedDays };
   };
 
   const deleteEntry = async (teamId: string, entryId: string, targetWeekId = weekId) => {
@@ -5088,6 +5277,9 @@ function TurnosProApp() {
                   onLoadJanuary2027={() => loadJanuary2027Preset(team.id)}
                   onOpenPlanMonth={() => setMonthPlanModalTeamId(team.id)}
                   onOpenImportExcel={() => setImportExcelModalTeamId(team.id)}
+                  onOpenAssignMemberMonth={mId =>
+                    setAssignMemberMonthModal({ teamId: team.id, memberId: mId })
+                  }
                 />
               );
             })}
@@ -5234,7 +5426,27 @@ function TurnosProApp() {
             )
           }
           onDeleteEntry={eId => deleteEntry(monthPicker.teamId, eId, monthPicker.weekId)}
+          onOpenAssignMonth={(mId, shiftId) =>
+            setAssignMemberMonthModal({
+              teamId: monthPicker.teamId,
+              memberId: mId,
+              initialShiftId: shiftId,
+            })
+          }
           onClose={() => setMonthPicker(null)}
+        />
+      )}
+
+      {!isReadOnly && assignMemberMonthModal && displayWorkspaces[assignMemberMonthModal.teamId] && (
+        <AssignMemberMonthModal
+          team={teams.find(t => t.id === assignMemberMonthModal.teamId) || teams[0]}
+          ws={displayWorkspaces[assignMemberMonthModal.teamId]}
+          monthLabel={monthLabel}
+          monthRows={monthRows}
+          initialMemberId={assignMemberMonthModal.memberId}
+          initialShiftId={assignMemberMonthModal.initialShiftId}
+          onApply={params => assignShiftToMemberMonth(assignMemberMonthModal.teamId, params)}
+          onClose={() => setAssignMemberMonthModal(null)}
         />
       )}
 

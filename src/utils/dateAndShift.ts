@@ -788,6 +788,21 @@ export function isLeaderMember(member?: { role?: string | null } | null): boolea
   return /(responsable|encargad|jefe|jefa|coord|superv|direc)/.test(roleNorm);
 }
 
+/**
+ * Returns the member's FTE weight for gross headcount ("Plantilla bruta").
+ * Angel Lasheras works a 20% reduced schedule (32 h/week vs 40 h/week = 0.8 FTE).
+ */
+export function getMemberFteWeight(member?: { name?: string | null } | null): number {
+  if (!member) return 1;
+  const nameNorm = String(member.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (nameNorm.includes('lashera')) return 0.8;
+  return 1;
+}
+
 export function getAllowedShiftsForMember(member: TeamMember, workShifts: ShiftType[]): ShiftType[] {
   const explicitIds = Array.isArray(member.allowedShiftIds) ? member.allowedShiftIds : [];
   if (explicitIds.length > 0) {

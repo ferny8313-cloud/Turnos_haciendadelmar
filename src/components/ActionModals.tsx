@@ -369,8 +369,9 @@ export const MonthPickerModal: React.FC<{
     details?: { extraHours?: number; note?: string }
   ) => void;
   onDeleteEntry: (entryId: string) => void;
+  onOpenAssignMonth?: (memberId: string, initialShiftId?: string) => void;
   onClose: () => void;
-}> = ({ picker, ws, monthEntries, onAssign, onDeleteEntry, onClose }) => {
+}> = ({ picker, ws, monthEntries, onAssign, onDeleteEntry, onOpenAssignMonth, onClose }) => {
   const member = ws.teamMembers.find(m => m.id === picker.memberId);
   const wEntries = monthEntries[picker.weekId] || [];
   const cellEntries = wEntries.filter(
@@ -547,6 +548,20 @@ export const MonthPickerModal: React.FC<{
               className="w-full py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100 cursor-pointer"
             >
               Vaciar esta casilla
+            </button>
+          )}
+
+          {onOpenAssignMonth && (
+            <button
+              type="button"
+              onClick={() => {
+                const shiftId = firstEntry?.shiftTypeId;
+                onClose();
+                onOpenAssignMonth(member.id, shiftId);
+              }}
+              className="w-full py-2 px-3 rounded-lg border border-[#006356]/35 bg-[#edf3f1] text-[#004d43] text-xs font-semibold hover:bg-[#dfebe7] cursor-pointer"
+            >
+              Aplicar un turno a todo el mes de {member.name}...
             </button>
           )}
         </div>
