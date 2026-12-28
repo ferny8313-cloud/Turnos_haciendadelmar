@@ -36,7 +36,7 @@ export const NON_WORK_SHIFT_IDS = new Set([
 
 export const DEFAULT_ABSENCE_SHIFTS: ShiftType[] = [
   { id: 'estado_libre', name: 'Día libre', code: 'L', startTime: '00:00', endTime: '00:00', color: '#FFFFFF', minStaff: 0, maxStaff: 50, sortOrder: 4, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
-  { id: 'estado_vacaciones', name: 'Vacaciones', code: 'VAC', startTime: '00:00', endTime: '00:00', color: '#9333EA', minStaff: 0, maxStaff: 50, sortOrder: 5, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_vacaciones', name: 'Vacaciones', code: 'VAC', startTime: '00:00', endTime: '00:00', color: '#D8B4FE', minStaff: 0, maxStaff: 50, sortOrder: 5, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_enfermo', name: 'Enfermo', code: 'ENF', startTime: '00:00', endTime: '00:00', color: '#D1D5DB', minStaff: 0, maxStaff: 50, sortOrder: 6, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_asuntos', name: 'Asuntos propios', code: 'AP', startTime: '00:00', endTime: '00:00', color: '#DC2626', minStaff: 0, maxStaff: 50, sortOrder: 7, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_festivo', name: 'Día festivo', code: 'F', startTime: '00:00', endTime: '00:00', color: '#CFFAFE', minStaff: 0, maxStaff: 50, sortOrder: 8, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
@@ -74,7 +74,7 @@ export const SSTT_WORK_SHIFTS: ShiftType[] = [
 
 export const SSTT_ABSENCE_SHIFTS: ShiftType[] = [
   { id: 'estado_libre', name: 'Descanso', code: 'D', startTime: '00:00', endTime: '00:00', color: '#FFFFFF', minStaff: 0, maxStaff: 50, sortOrder: 15, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
-  { id: 'estado_vacaciones', name: 'Vacaciones', code: 'V', startTime: '00:00', endTime: '00:00', color: '#9333EA', minStaff: 0, maxStaff: 50, sortOrder: 16, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_vacaciones', name: 'Vacaciones', code: 'V', startTime: '00:00', endTime: '00:00', color: '#D8B4FE', minStaff: 0, maxStaff: 50, sortOrder: 16, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_enfermo', name: 'Baja médica', code: 'IT', startTime: '00:00', endTime: '00:00', color: '#D1D5DB', minStaff: 0, maxStaff: 50, sortOrder: 17, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_festivo', name: 'Festivo', code: 'F', startTime: '00:00', endTime: '00:00', color: '#CFFAFE', minStaff: 0, maxStaff: 50, sortOrder: 18, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_asuntos', name: 'Permiso retribuido', code: 'P', startTime: '00:00', endTime: '00:00', color: '#DC2626', minStaff: 0, maxStaff: 50, sortOrder: 19, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
@@ -589,9 +589,9 @@ export function getShiftVisualStyle(shift?: ShiftType | null): ShiftVisualStyle 
     return buildShiftStyle('#DC2626', '#FFFFFF', '#FEE2E2', '#B91C1C');
   }
 
-  // Vacaciones -> fondo morado
+  // Vacaciones -> fondo morado claro (legible en pantalla e impresión)
   if (id === 'estado_vacaciones' || code === 'V' || code === 'VAC' || nameNorm.includes('vacacion')) {
-    return buildShiftStyle('#9333EA', '#FFFFFF', '#F3E8FF', '#7E22CE');
+    return buildShiftStyle('#D8B4FE', '#4C1D95', '#5B21B6', '#A855F7');
   }
 
   // Descanso -> fondo blanco

@@ -48,20 +48,20 @@ function drawHotelBrandHeader(
   const brandSuffix = '  ·  Meliá Collection  ·  Departamento SSTT';
 
   pdfDoc.setFont(brandFont, brandStyle);
-  pdfDoc.setFontSize(10.6);
+  pdfDoc.setFontSize(11.2);
   pdfDoc.setTextColor(0, 99, 86);
-  pdfDoc.text(hotelName, 10, 8.2);
+  pdfDoc.text(hotelName, 10, 8.1);
   const hotelNameW = pdfDoc.getTextWidth(hotelName);
 
   pdfDoc.setFont(brandFont, brandStyle);
-  pdfDoc.setFontSize(8.8);
+  pdfDoc.setFontSize(9.2);
   pdfDoc.setTextColor(148, 104, 0);
-  pdfDoc.text(brandSuffix, 10 + hotelNameW, 8.2);
+  pdfDoc.text(brandSuffix, 10 + hotelNameW, 8.1);
 
   pdfDoc.setFont('helvetica', 'bold');
-  pdfDoc.setFontSize(options?.titleFontSize ?? 12.8);
+  pdfDoc.setFontSize(options?.titleFontSize ?? 13.4);
   pdfDoc.setTextColor(0, 99, 86);
-  pdfDoc.text(titleText, 10, 13.5);
+  pdfDoc.text(titleText, 10, 13.6);
 
   pdfDoc.setDrawColor(197, 147, 22);
   pdfDoc.setLineWidth(0.5);
@@ -83,11 +83,11 @@ function drawHotelHeaderEmblem(pdfDoc: jsPDF) {
 
 function drawHotelWatermark(pdfDoc: jsPDF) {
   try {
-    // 559 x 695 aspect ratio -> centered subtle transparent watermark (7.5% baked alpha)
-    const wmW = 104;
-    const wmH = Number(((wmW * 695) / 559).toFixed(2));
+    // 555 x 691 aspect ratio -> 14% emblem / 24% wordmark alpha so it prints cleanly on white paper too
+    const wmW = 108;
+    const wmH = Number(((wmW * 691) / 555).toFixed(2));
     const x = (297 - wmW) / 2;
-    const y = (210 - wmH) / 2 + 10;
+    const y = (210 - wmH) / 2 + 6;
     pdfDoc.addImage(HOTEL_LOGO_WATERMARK_PNG, 'PNG', x, y, wmW, wmH, undefined, 'FAST');
   } catch {
     // Ignore image errors so PDF export always completes
@@ -111,20 +111,20 @@ function drawColoredShiftLegend(
 ): number {
   if (!shifts.length) return startY;
 
-  const badgeH = 3.6;
-  const rowGap = 1.2;
-  const itemGap = 2.8;
+  const badgeH = 4.4;
+  const rowGap = 1.4;
+  const itemGap = 3.2;
   const lineStep = badgeH + rowGap;
   let x = startX;
   let y = startY;
 
   pdfDoc.setFont('helvetica', 'bold');
-  pdfDoc.setFontSize(6.6);
+  pdfDoc.setFontSize(7.6);
   pdfDoc.setTextColor(71, 85, 105);
   const titleText = 'CLAVES:';
   const titleW = pdfDoc.getTextWidth(titleText);
-  pdfDoc.text(titleText, x, y + 2.55);
-  x += titleW + 2.4;
+  pdfDoc.text(titleText, x, y + 3.05);
+  x += titleW + 2.6;
 
   shifts.forEach(sh => {
     const vis = getShiftVisualStyle(sh);
@@ -135,14 +135,14 @@ function drawColoredShiftLegend(
       : `${sh.name} (${sh.startTime}-${sh.endTime})`;
 
     pdfDoc.setFont('helvetica', 'bold');
-    pdfDoc.setFontSize(6.2);
-    const codeW = Math.max(5.8, pdfDoc.getTextWidth(codeText) + 2.4);
+    pdfDoc.setFontSize(7.2);
+    const codeW = Math.max(6.8, pdfDoc.getTextWidth(codeText) + 2.8);
 
     pdfDoc.setFont('helvetica', 'normal');
-    pdfDoc.setFontSize(6.2);
+    pdfDoc.setFontSize(7.2);
     const labelW = pdfDoc.getTextWidth(labelText);
 
-    const itemW = codeW + 1.1 + labelW;
+    const itemW = codeW + 1.3 + labelW;
     if (x > startX && x + itemW > startX + maxWidth) {
       x = startX;
       y += lineStep;
@@ -151,22 +151,22 @@ function drawColoredShiftLegend(
     pdfDoc.setFillColor(vis.bgRgb[0], vis.bgRgb[1], vis.bgRgb[2]);
     pdfDoc.setDrawColor(borderRgb[0], borderRgb[1], borderRgb[2]);
     pdfDoc.setLineWidth(0.25);
-    pdfDoc.roundedRect(x, y, codeW, badgeH, 0.7, 0.7, 'FD');
+    pdfDoc.roundedRect(x, y, codeW, badgeH, 0.8, 0.8, 'FD');
 
     pdfDoc.setFont('helvetica', 'bold');
-    pdfDoc.setFontSize(6.1);
+    pdfDoc.setFontSize(7.1);
     pdfDoc.setTextColor(vis.textRgb[0], vis.textRgb[1], vis.textRgb[2]);
-    pdfDoc.text(codeText, x + codeW / 2, y + 2.5, { align: 'center' });
+    pdfDoc.text(codeText, x + codeW / 2, y + 3.05, { align: 'center' });
 
     pdfDoc.setFont('helvetica', 'normal');
-    pdfDoc.setFontSize(6.2);
+    pdfDoc.setFontSize(7.2);
     pdfDoc.setTextColor(51, 65, 85);
-    pdfDoc.text(labelText, x + codeW + 1.1, y + 2.5);
+    pdfDoc.text(labelText, x + codeW + 1.3, y + 3.05);
 
     x += itemW + itemGap;
   });
 
-  return y + badgeH + 2.2;
+  return y + badgeH + 2.4;
 }
 
 interface PdfExportOptions {
@@ -259,8 +259,8 @@ export function exportSchedulePdf({
                 fillColor: [207, 250, 254],
                 textColor: [21, 94, 117],
                 fontStyle: 'bold',
-                fontSize: 6.1,
-                cellPadding: 1.0,
+                fontSize: 7.4,
+                cellPadding: { top: 1.4, bottom: 1.4, left: 1.8, right: 1.8 },
               },
             },
           ]);
@@ -297,12 +297,12 @@ export function exportSchedulePdf({
       });
 
       const body = bodyRows.length ? bodyRows : [['Sin personal activo', ...mDays.map(() => ''), '0', '—']];
-      const nameW = 40;
+      const nameW = 46;
       const totW = 11.5;
-      const nW = 12.5;
+      const nW = 13.0;
       const dW = Number(((277 - nameW - totW - nW) / dCount).toFixed(2));
       const colStyles: Record<number, Record<string, unknown>> = {
-        0: { cellWidth: nameW, halign: 'left', fontStyle: 'bold', fillColor: [248, 250, 252] },
+        0: { cellWidth: nameW, halign: 'left', fontStyle: 'bold', fillColor: [248, 250, 252], cellPadding: { top: 1.25, bottom: 1.25, left: 1.5, right: 1.2 } },
       };
       for (let i = 1; i <= dCount; i++) colStyles[i] = { cellWidth: dW, halign: 'center' };
       colStyles[dCount + 1] = { cellWidth: totW, halign: 'center', fontStyle: 'bold', fillColor: [248, 250, 252] };
@@ -315,15 +315,20 @@ export function exportSchedulePdf({
         body: body as never,
         theme: 'grid',
         tableWidth: 277,
-        margin: { left: 10, right: 10, bottom: 11 },
+        margin: { left: 10, right: 10, bottom: 9 },
         rowPageBreak: 'avoid',
-        styles: { fontSize: densePdf ? 5.6 : 6.4, cellPadding: densePdf ? 0.65 : 1.05, valign: 'middle', halign: 'center' },
+        styles: {
+          fontSize: densePdf ? 6.9 : 7.8,
+          cellPadding: { top: densePdf ? 1.1 : 1.55, bottom: densePdf ? 1.1 : 1.55, left: 0.25, right: 0.25 },
+          valign: 'middle',
+          halign: 'center',
+        },
         headStyles: {
           fillColor: [0, 99, 86],
           textColor: [255, 255, 255],
           fontStyle: 'bold',
-          fontSize: dCount >= 35 ? 5.6 : 6.2,
-          cellPadding: 0.8,
+          fontSize: dCount >= 35 ? 6.6 : 7.3,
+          cellPadding: { top: 1.1, bottom: 1.1, left: 0.25, right: 0.25 },
         },
         columnStyles: colStyles,
         didParseCell: data => {
@@ -435,8 +440,8 @@ export function exportSchedulePdf({
               fillColor: [207, 250, 254],
               textColor: [21, 94, 117],
               fontStyle: 'bold',
-              fontSize: 7.4,
-              cellPadding: 1.5,
+              fontSize: 8.6,
+              cellPadding: 1.8,
             },
           },
         ]);
@@ -492,12 +497,12 @@ export function exportSchedulePdf({
       margin: { left: 10, right: 10, bottom: 12 },
       rowPageBreak: 'avoid',
       styles: {
-        fontSize: members.length >= 12 ? 7.8 : 8.8,
-        cellPadding: members.length >= 12 ? 1.6 : 2.3,
+        fontSize: members.length >= 12 ? 9.2 : 10.4,
+        cellPadding: members.length >= 12 ? 1.9 : 2.6,
         valign: 'middle',
         halign: 'center',
       },
-      headStyles: { fillColor: [0, 99, 86], textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center' },
+      headStyles: { fillColor: [0, 99, 86], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 9.6, halign: 'center' },
       columnStyles: {
         0: { cellWidth: 52, fontStyle: 'bold', halign: 'left' },
         1: { cellWidth: 29.5 },
@@ -563,9 +568,9 @@ export function exportSchedulePdf({
       if (remH >= 20) {
         const incNight = effShifts.some(s => computeShiftNightHours(s) > 0 && !isAbsenceShift(s));
         pdfDoc.setFont('helvetica', 'bold');
-        pdfDoc.setFontSize(8.5);
+        pdfDoc.setFontSize(9.5);
         pdfDoc.setTextColor(15, 23, 42);
-        pdfDoc.text(`Desglose semanal por diminutivo · ${team.name}`, 10, lastY + 4.5);
+        pdfDoc.text(`Desglose semanal por diminutivo · ${team.name}`, 10, lastY + 4.8);
         const sHead = ['Persona', ...effShifts.map(s => s.code), ...(incNight ? ['Noct.'] : []), 'Trab.'];
         const sBody = members.map(member => {
           const mEnts = ws.entries.filter(e => e.memberId === member.id);
@@ -581,14 +586,14 @@ export function exportSchedulePdf({
           ];
         });
         autoTable(pdfDoc, {
-          startY: lastY + 6.5,
+          startY: lastY + 6.8,
           head: [sHead],
           body: sBody,
           theme: 'grid',
           tableWidth: 277,
           margin: { left: 10, right: 10, bottom: 10 },
-          styles: { fontSize: 7.4, cellPadding: 1.2, halign: 'center' },
-          headStyles: { fillColor: [237, 243, 241], textColor: [0, 77, 67], fontStyle: 'bold' },
+          styles: { fontSize: 8.4, cellPadding: 1.45, halign: 'center' },
+          headStyles: { fillColor: [237, 243, 241], textColor: [0, 77, 67], fontStyle: 'bold', fontSize: 8.2 },
           columnStyles: { 0: { halign: 'left', fontStyle: 'bold' } },
         });
       }
@@ -630,12 +635,12 @@ export function exportNightControlPdf(params: {
   });
 
   pdfDoc.setFont('helvetica', 'normal');
-  pdfDoc.setFontSize(8);
+  pdfDoc.setFontSize(8.8);
   pdfDoc.setTextColor(71, 85, 105);
   pdfDoc.text(
     `Periodo: Del 01 al ${String(days.length).padStart(2, '0')} de ${monthLabel} · Turno Tarde (16-00h): 2 h/día · Noche: 6 h/día · Total departamento: ${formatHoursLabel(grandTotal)}`,
     10,
-    19
+    19.2
   );
 
   const fmtNum = (n: number) => (n > 0 ? String(Math.round(n * 100) / 100).replace('.', ',') : '');
@@ -654,12 +659,12 @@ export function exportNightControlPdf(params: {
   ]);
 
   const dCount = Math.max(1, days.length);
-  const nameW = 43;
+  const nameW = 47;
   const empW = 19;
-  const totW = 13.5;
+  const totW = 14;
   const dayW = Number(((277 - nameW - empW - totW) / dCount).toFixed(2));
   const colStyles: Record<number, Record<string, unknown>> = {
-    0: { cellWidth: nameW, halign: 'left', fontStyle: 'bold', fillColor: [248, 250, 252] },
+    0: { cellWidth: nameW, halign: 'left', fontStyle: 'bold', fillColor: [248, 250, 252], cellPadding: { top: 1.35, bottom: 1.35, left: 1.5, right: 1.2 } },
     1: { cellWidth: empW, halign: 'center' },
     2: { cellWidth: totW, halign: 'center', fontStyle: 'bold', fillColor: [237, 243, 241], textColor: [0, 77, 67] },
   };
@@ -668,15 +673,26 @@ export function exportNightControlPdf(params: {
   }
 
   autoTable(pdfDoc, {
-    startY: 22,
+    startY: 22.5,
     head,
     body,
     theme: 'grid',
     tableWidth: 277,
-    margin: { left: 10, right: 10, bottom: 10 },
+    margin: { left: 10, right: 10, bottom: 9 },
     rowPageBreak: 'avoid',
-    styles: { fontSize: 6.6, cellPadding: 1.0, valign: 'middle', halign: 'center' },
-    headStyles: { fillColor: [0, 99, 86], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 6.3, cellPadding: 0.9 },
+    styles: {
+      fontSize: 7.7,
+      cellPadding: { top: 1.35, bottom: 1.35, left: 0.3, right: 0.3 },
+      valign: 'middle',
+      halign: 'center',
+    },
+    headStyles: {
+      fillColor: [0, 99, 86],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.0,
+      cellPadding: { top: 1.1, bottom: 1.1, left: 0.25, right: 0.25 },
+    },
     columnStyles: colStyles,
     didParseCell: data => {
       if (data.section === 'head' && data.column.index === 0) data.cell.styles.halign = 'left';
@@ -772,13 +788,13 @@ export function exportAccountingPdf(params: {
       tableWidth: 277,
       margin: { left: 10, right: 10, bottom: 10 },
       rowPageBreak: 'avoid',
-      styles: { fontSize: 6.8, cellPadding: 1.0, halign: 'center', valign: 'middle' },
-      headStyles: { fillColor: [0, 99, 86], textColor: [255, 255, 255], fontStyle: 'bold' },
+      styles: { fontSize: 8.0, cellPadding: 1.4, halign: 'center', valign: 'middle' },
+      headStyles: { fillColor: [0, 99, 86], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8.0 },
       columnStyles: {
-        0: { cellWidth: 36, halign: 'left', fontStyle: 'bold', fillColor: [255, 255, 255] },
+        0: { cellWidth: 40, halign: 'left', fontStyle: 'bold', fillColor: [255, 255, 255] },
         1: { cellWidth: 11, fillColor: [124, 156, 150], textColor: [255, 255, 255], fontStyle: 'bold' },
-        14: { cellWidth: 16, fontStyle: 'bold', fillColor: [246, 248, 247] },
-        15: { cellWidth: 24, fontStyle: 'bold', fillColor: [246, 248, 247] },
+        14: { cellWidth: 17, fontStyle: 'bold', fillColor: [246, 248, 247] },
+        15: { cellWidth: 25, fontStyle: 'bold', fillColor: [246, 248, 247] },
         16: { cellWidth: 18 },
       },
       didParseCell: data => {
