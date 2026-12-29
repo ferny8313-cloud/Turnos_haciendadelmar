@@ -107,8 +107,10 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   const [draftExtrasCarryovers, setDraftExtrasCarryovers] = useState<Record<string, string>>({});
   const [draftObservations, setDraftObservations] = useState<Record<string, string>>({});
   const [syncingAllowances, setSyncingAllowances] = useState(false);
+  const [savingCarryovers, setSavingCarryovers] = useState(false);
   const [confirmCleanVac, setConfirmCleanVac] = useState(false);
   const [cleaningVac, setCleaningVac] = useState(false);
+  const [pushedNextYearNotice, setPushedNextYearNotice] = useState<string | null>(null);
 
   const members = sortTeamMembers(ws.teamMembers.filter(m => m.active));
   const visibleMembers =
@@ -120,6 +122,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     setDraftCarryovers({});
     setDraftExtrasCarryovers({});
     setDraftObservations({});
+    setPushedNextYearNotice(null);
   }, [team.id, year]);
 
   const schedByWeekId = useMemo(
@@ -128,14 +131,16 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   );
 
   // Sync monthly night hours, vacation days (V only), AP days (AP only — NOT P!), P days (permiso comp. H.E.), extra hours, and sick-leave hours from schedule entries
-  const { syncedStatsByMemberMonth, syncedApDatesByMember, syncedVacDatesByMemberMonth } = useMemo(() => {
+  const { syncedStatsByMemberMonth, syncedApDatesByMember, syncedVacDatesByMemberMonth, syncedPrevExtrasByMemberMonth } = useMemo(() => {
     const map = new Map<
       string,
       { nightHours: number; vacDays: number; apDays: number; pDays: number; sickHours: number; extraHours: number }
     >();
+    const prevExtrasMap = new Map<string, number>();
     const apDatesMap = new Map<string, Set<string>>();
     const vacDatesMap = new Map<string, Set<string>>();
     const seenEntryKeys = new Set<string>();
+    const seenPrevEntryKeys = new Set<string>();
     const seenAbsenceDates = new Set<string>();
     const memberById = new Map(ws.teamMembers.map(m => [m.id, m]));
     const baseShifts = ws.shiftTypes;
@@ -148,7 +153,21 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       if (!wsIso) return;
       const baseDt = parseIsoDate(wsIso);
       const dayDt = new Date(baseDt.getFullYear(), baseDt.getMonth(), baseDt.getDate() + Number(e.dayIndex || 0));
-      if (dayDt.getFullYear() !== year) return;
+      const entryYear = dayDt.getFullYear();
+      if (entryYear === year - 1) {
+        const prevKey = `${e.weekId}::${e.id || `${e.memberId}::${e.dayIndex}::${e.shiftTypeId}`}`;
+        if (!seenPrevEntryKeys.has(prevKey)) {
+          seenPrevEntryKeys.add(prevKey);
+          const extraH = Math.max(0, Number(e.extraHours || 0));
+          if (extraH > 0) {
+            const pmKey = MONTH_KEYS[dayDt.getMonth()];
+            const pk = `${e.memberId}__${pmKey}`;
+            prevExtrasMap.set(pk, round2((prevExtrasMap.get(pk) || 0) + extraH));
+          }
+        }
+        return;
+      }
+      if (entryYear !== year) return;
 
       const entryKey = `${e.weekId}::${e.id || `${e.memberId}::${e.dayIndex}::${e.shiftTypeId}`}`;
       if (seenEntryKeys.has(entryKey)) return;
@@ -216,6 +235,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       syncedStatsByMemberMonth: map,
       syncedApDatesByMember: sortedApDates,
       syncedVacDatesByMemberMonth: sortedVacDates,
+      syncedPrevExtrasByMemberMonth: prevExtrasMap,
     };
   }, [yearEntries, year, schedByWeekId, ws.shiftTypes, ws.teamMembers]);
 
@@ -244,11 +264,84 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     return { map, membersWithPlan };
   }, [ws.vacationPlans, ws.shiftTypes, year]);
 
-  const getLedgerForMember = (member: TeamMember): AnnualHourLedger => {
-    const targetId = ledgerIdFromYearMember(year, member.id);
-    const found = (ws.ledgers || []).find(l => l.id === targetId || (l.year === year && l.memberId === member.id));
-    return found || createEmptyLedger(year, member, team.ownerId || '');
+  const getLedgerForMember = (member: TeamMember, targetYear = year): AnnualHourLedger => {
+    const targetId = ledgerIdFromYearMember(targetYear, member.id);
+    const found = (ws.ledgers || []).find(l => l.id === targetId || (l.year === targetYear && l.memberId === member.id));
+    return found || createEmptyLedger(targetYear, member, team.ownerId || '');
   };
+
+  const getStoredExtrasCarryoverRaw = (ledger?: AnnualHourLedger): number | undefined => {
+    if (!ledger || typeof ledger.hExtrasCarryover !== 'number' || !Number.isFinite(ledger.hExtrasCarryover)) {
+      return undefined;
+    }
+    return Math.max(-1000, Math.min(2000, round2(ledger.hExtrasCarryover)));
+  };
+
+  const prevYearNetSaldoByMember = useMemo(() => {
+    const result = new Map<string, number>();
+    const prevYear = year - 1;
+    members.forEach(m => {
+      const prevId = ledgerIdFromYearMember(prevYear, m.id);
+      const prevLedger = (ws.ledgers || []).find(
+        l => l.id === prevId || (l.year === prevYear && l.memberId === m.id)
+      );
+      let prevExtrasSum = 0;
+      let prevDisfSum = 0;
+      MONTH_KEYS.forEach(mk => {
+        const mData = prevLedger?.months?.[mk];
+        const explicitExtra = mData?.hExtras;
+        const syncedExtra = syncedPrevExtrasByMemberMonth.get(`${m.id}__${mk}`) || 0;
+        if (typeof explicitExtra === 'number' && Number.isFinite(explicitExtra)) {
+          prevExtrasSum += explicitExtra;
+        } else {
+          prevExtrasSum += syncedExtra;
+        }
+        const explicitDisf = mData?.disfrutados;
+        if (typeof explicitDisf === 'number' && Number.isFinite(explicitDisf)) {
+          prevDisfSum += explicitDisf;
+        }
+      });
+      const prevCarry = getStoredExtrasCarryoverRaw(prevLedger) ?? 0;
+      const prevSaldo = round2(round2(prevExtrasSum * OVERTIME_COMPENSATION_FACTOR) + prevCarry - prevDisfSum);
+      result.set(m.id, prevSaldo);
+    });
+    return result;
+  }, [members, ws.ledgers, year, syncedPrevExtrasByMemberMonth]);
+
+  const getResolvedExtrasCarryover = (
+    ledger: AnnualHourLedger,
+    memberId: string
+  ): { storedRaw: number | undefined; prevSaldo: number; effective: number; isAuto: boolean } => {
+    const storedRaw = getStoredExtrasCarryoverRaw(ledger);
+    const prevSaldo = prevYearNetSaldoByMember.get(memberId) || 0;
+    const isAuto = storedRaw === undefined && prevSaldo !== 0;
+    const effective = storedRaw !== undefined ? storedRaw : prevSaldo;
+    return { storedRaw, prevSaldo, effective, isAuto };
+  };
+
+  const pendingPrevYearTransfers = useMemo(() => {
+    return members
+      .map(m => {
+        const targetId = ledgerIdFromYearMember(year, m.id);
+        const found = (ws.ledgers || []).find(
+          l => l.id === targetId || (l.year === year && l.memberId === m.id)
+        );
+        const storedRaw = getStoredExtrasCarryoverRaw(found);
+        const prevSaldo = prevYearNetSaldoByMember.get(m.id) || 0;
+        if (prevSaldo === 0) return null;
+        if (storedRaw === prevSaldo) return null;
+        // Do not nag if user explicitly saved 0 to ignore previous year
+        if (storedRaw === 0) return null;
+        return {
+          member: m,
+          ledger: found || createEmptyLedger(year, m, team.ownerId || ''),
+          storedRaw,
+          prevSaldo,
+          isUnset: storedRaw === undefined,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [members, ws.ledgers, year, team.ownerId, prevYearNetSaldoByMember]);
 
   const getEffectiveApDateText = (ledger: AnnualHourLedger, memberId: string): string => {
     if ((ledger.apDate || '').trim()) return ledger.apDate.trim();
@@ -397,10 +490,17 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     });
   };
 
-  const getStoredExtrasCarryover = (ledger: AnnualHourLedger): number =>
-    Number.isFinite(Number(ledger.hExtrasCarryover))
-      ? Math.max(-1000, Math.min(2000, round2(Number(ledger.hExtrasCarryover))))
-      : 0;
+  const getEffectiveExtrasCarryoverValue = (ledger: AnnualHourLedger, memberId: string): number => {
+    const { effective } = getResolvedExtrasCarryover(ledger, memberId);
+    const draftStr = draftExtrasCarryovers[memberId];
+    if (draftStr !== undefined) {
+      const parsedDraft = Number(String(draftStr).replace(',', '.'));
+      if (Number.isFinite(parsedDraft)) {
+        return Math.max(-1000, Math.min(2000, round2(parsedDraft)));
+      }
+    }
+    return effective;
+  };
 
   const summaryKpis = useMemo(() => {
     let totalExtras = 0;
@@ -409,14 +509,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     let totalNoct = 0;
     members.forEach(m => {
       const ledger = getLedgerForMember(m);
-      const storedHeCarry = getStoredExtrasCarryover(ledger);
-      const draftStr = draftExtrasCarryovers[m.id];
-      const parsedDraft =
-        draftStr !== undefined ? Number(String(draftStr).replace(',', '.')) : storedHeCarry;
-      const effHeCarry = Number.isFinite(parsedDraft)
-        ? Math.max(-1000, Math.min(2000, round2(parsedDraft)))
-        : storedHeCarry;
-      totalExtrasCarryover += effHeCarry;
+      totalExtrasCarryover += getEffectiveExtrasCarryoverValue(ledger, m.id);
       MONTH_KEYS.forEach(mk => {
         totalExtras += getEffectiveCellNumber(ledger, m.id, mk, 'hExtras').value;
         totalDisfrutados += getEffectiveCellNumber(ledger, m.id, mk, 'disfrutados').value;
@@ -433,7 +526,36 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       saldoNeto: round2(totalExtrasCompensadas + totalExtrasCarryover - totalDisfrutados),
       totalNoct: round2(totalNoct),
     };
-  }, [members, ws.ledgers, syncedStatsByMemberMonth, year, draftExtrasCarryovers]);
+  }, [members, ws.ledgers, syncedStatsByMemberMonth, year, draftExtrasCarryovers, prevYearNetSaldoByMember]);
+
+  const currentYearTransfersToNext = useMemo(() => {
+    const nextYear = year + 1;
+    return members
+      .map(m => {
+        const ledger = getLedgerForMember(m);
+        const hExt = MONTH_KEYS.reduce(
+          (a, mk) => a + getEffectiveCellNumber(ledger, m.id, mk, 'hExtras').value,
+          0
+        );
+        const disf = MONTH_KEYS.reduce(
+          (a, mk) => a + getEffectiveCellNumber(ledger, m.id, mk, 'disfrutados').value,
+          0
+        );
+        const heCarry = getResolvedExtrasCarryover(ledger, m.id).effective;
+        const net = round2(round2(hExt * OVERTIME_COMPENSATION_FACTOR) + heCarry - disf);
+        if (net === 0) return null;
+        const nextLedger = getLedgerForMember(m, nextYear);
+        const nextStored = getStoredExtrasCarryoverRaw(nextLedger);
+        if (nextStored === net) return null;
+        return {
+          member: m,
+          nextLedger,
+          net,
+          nextYear,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [members, ws.ledgers, syncedStatsByMemberMonth, year, prevYearNetSaldoByMember]);
 
   const buildPdfPayload = () =>
     visibleMembers.map(member => {
@@ -443,7 +565,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
 
       const hExtSum = sumByKey('hExtras');
       const hExtComp = round2(hExtSum * OVERTIME_COMPENSATION_FACTOR);
-      const hExtCarry = getStoredExtrasCarryover(ledger);
+      const hExtCarry = getResolvedExtrasCarryover(ledger, member.id).effective;
       const disfSum = sumByKey('disfrutados');
       const net = round2(hExtComp + hExtCarry - disfSum);
       const carryLabel =
@@ -500,7 +622,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       const ledger = getLedgerForMember(member);
       const hExt = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'hExtras').value, 0);
       const hExtComp = round2(hExt * OVERTIME_COMPENSATION_FACTOR);
-      const hExtCarry = getStoredExtrasCarryover(ledger);
+      const hExtCarry = getResolvedExtrasCarryover(ledger, member.id).effective;
       const disf = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value, 0);
       const net = round2(hExtComp + hExtCarry - disf);
       const apDateText = getEffectiveApDateText(ledger, member.id);
@@ -624,6 +746,86 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           </button>
         </div>
       </div>
+
+      {pendingPrevYearTransfers.length > 0 && (
+        <div className="bg-[#edf3f1] border border-[#006356]/35 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="text-[#004d43]">
+            <strong>Saldo H.E. pendiente de {year - 1} aplicado en {year}:</strong>{' '}
+            {pendingPrevYearTransfers
+              .slice(0, 8)
+              .map(
+                t =>
+                  `${t.member.name.split(' ')[0]} ${t.prevSaldo > 0 ? '+' : ''}${formatNum(t.prevSaldo)} h`
+              )
+              .join(' · ')}
+            {pendingPrevYearTransfers.length > 8
+              ? ` · +${pendingPrevYearTransfers.length - 8} más`
+              : ''}
+            <span className="block text-[11px] text-slate-600 mt-0.5">
+              {pendingPrevYearTransfers.some(t => !t.isUnset)
+                ? `El saldo de ${year - 1} cambió respecto al valor guardado en ${year}. Ya se muestra actualizado o puedes fijarlo en la base de datos.`
+                : `Ya aparece puesto automáticamente en el casillero H.E. ${year - 1} (h) de cada trabajador.`}
+            </span>
+          </div>
+          {!readOnly && (
+            <button
+              type="button"
+              disabled={savingCarryovers}
+              onClick={async () => {
+                setSavingCarryovers(true);
+                try {
+                  for (const item of pendingPrevYearTransfers) {
+                    await onSaveLedger({
+                      ...item.ledger,
+                      hExtrasCarryover: item.prevSaldo,
+                    });
+                  }
+                } finally {
+                  setSavingCarryovers(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              {savingCarryovers ? 'Guardando...' : `Fijar saldos de ${year - 1} en ${year}`}
+            </button>
+          )}
+        </div>
+      )}
+
+      {!readOnly && currentYearTransfersToNext.length > 0 && (
+        <div className="bg-white border border-[#d8e1de] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="text-slate-700">
+            <strong className="text-[#006356]">Cierre {year}:</strong>{' '}
+            {currentYearTransfersToNext.length}{' '}
+            {currentYearTransfersToNext.length === 1 ? 'trabajador tiene' : 'trabajadores tienen'} saldo pendiente de H.E. para pasar al casillero de <strong>{year + 1}</strong>.
+            {pushedNextYearNotice && (
+              <span className="ml-2 text-emerald-700 font-semibold">{pushedNextYearNotice}</span>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={savingCarryovers}
+            onClick={async () => {
+              setSavingCarryovers(true);
+              setPushedNextYearNotice(null);
+              try {
+                for (const item of currentYearTransfersToNext) {
+                  await onSaveLedger({
+                    ...item.nextLedger,
+                    hExtrasCarryover: item.net,
+                  });
+                }
+                setPushedNextYearNotice(`Guardado en ${year + 1} ✓`);
+              } finally {
+                setSavingCarryovers(false);
+              }
+            }}
+            className="px-3 py-1.5 rounded-lg border border-[#006356] text-[#006356] hover:bg-[#edf3f1] font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+          >
+            {savingCarryovers ? 'Pasando...' : `Pasar saldos a ${year + 1}`}
+          </button>
+        </div>
+      )}
 
       {!readOnly && onSyncContractAllowances && mismatchedMembersCount > 0 && (
         <div className="bg-[#fef9e7] border border-[#c59316]/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -839,15 +1041,15 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
               0
             );
             const hExtrasCompensadas = round2(hExtrasSum * OVERTIME_COMPENSATION_FACTOR);
-            const storedExtrasCarry = getStoredExtrasCarryover(ledger);
+            const extrasCarryMeta = getResolvedExtrasCarryover(ledger, member.id);
             const extrasCarryDraftStr = draftExtrasCarryovers[member.id];
             const parsedExtrasCarryDraft =
               extrasCarryDraftStr !== undefined
                 ? Number(String(extrasCarryDraftStr).replace(',', '.'))
-                : storedExtrasCarry;
+                : extrasCarryMeta.effective;
             const hExtrasCarryover = Number.isFinite(parsedExtrasCarryDraft)
               ? Math.max(-1000, Math.min(2000, round2(parsedExtrasCarryDraft)))
-              : storedExtrasCarry;
+              : extrasCarryMeta.effective;
             const disfrutadosSum = MONTH_KEYS.reduce(
               (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value,
               0
@@ -1268,7 +1470,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                       id={`he-carry-${member.id}`}
                       type="text"
                       inputMode="decimal"
-                      value={extrasCarryDraftStr !== undefined ? extrasCarryDraftStr : String(storedExtrasCarry)}
+                      value={extrasCarryDraftStr !== undefined ? extrasCarryDraftStr : String(extrasCarryMeta.effective)}
                       onChange={e =>
                         setDraftExtrasCarryovers(prev => ({
                           ...prev,
@@ -1276,22 +1478,27 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                         }))
                       }
                       onBlur={e => {
+                        if (draftExtrasCarryovers[member.id] === undefined) return;
                         const raw = e.target.value.trim().replace(',', '.');
                         const parsed = raw === '' || raw === '-' || raw === '+' ? 0 : Number(raw);
                         const safe = Number.isFinite(parsed)
                           ? Math.max(-1000, Math.min(2000, round2(parsed)))
-                          : storedExtrasCarry;
+                          : extrasCarryMeta.effective;
                         setDraftExtrasCarryovers(prev => {
                           const next = { ...prev };
                           delete next[member.id];
                           return next;
                         });
-                        if (safe !== storedExtrasCarry) {
+                        if (safe !== extrasCarryMeta.storedRaw) {
                           onSaveLedger({ ...ledger, hExtrasCarryover: safe });
                         }
                       }}
                       placeholder="0"
-                      title={`Ej. escribe 14 si en ${year - 1} quedaron +14 h pendientes en el saldo compensado (se suman directo al contador de ${year}).`}
+                      title={
+                        extrasCarryMeta.isAuto
+                          ? `Traído automáticamente del saldo pendiente de ${year - 1} (${extrasCarryMeta.prevSaldo > 0 ? '+' : ''}${formatNum(extrasCarryMeta.prevSaldo)} h). Edítalo si necesitas ajustarlo.`
+                          : `Ej. escribe 14 si en ${year - 1} quedaron +14 h pendientes en el saldo compensado (se suman directo al contador de ${year}).`
+                      }
                       className={`w-16 text-center rounded-lg border px-2 py-1 text-xs font-mono-tabular font-bold bg-white ${
                         hExtrasCarryover > 0
                           ? 'border-emerald-300 text-emerald-800'
@@ -1301,6 +1508,33 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                       }`}
                     />
                   )}
+                  {extrasCarryMeta.isAuto && extrasCarryDraftStr === undefined && (
+                    <span
+                      className="text-[10px] font-semibold text-[#006356] bg-[#edf3f1] border border-[#006356]/25 rounded px-1.5 py-0.5 whitespace-nowrap"
+                      title={`Traído automáticamente del cierre de ${year - 1}`}
+                    >
+                      auto
+                    </span>
+                  )}
+                  {!readOnly &&
+                    extrasCarryMeta.prevSaldo !== 0 &&
+                    extrasCarryMeta.storedRaw !== undefined &&
+                    extrasCarryMeta.storedRaw !== extrasCarryMeta.prevSaldo && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSaveLedger({
+                            ...ledger,
+                            hExtrasCarryover: extrasCarryMeta.prevSaldo,
+                          })
+                        }
+                        title={`Usar saldo real de ${year - 1}: ${extrasCarryMeta.prevSaldo > 0 ? '+' : ''}${formatNum(extrasCarryMeta.prevSaldo)} h`}
+                        className="text-[10px] font-semibold text-[#006356] underline hover:text-[#004d43] whitespace-nowrap cursor-pointer"
+                      >
+                        Usar {extrasCarryMeta.prevSaldo > 0 ? '+' : ''}
+                        {formatNum(extrasCarryMeta.prevSaldo)} h
+                      </button>
+                    )}
                   <span className="text-[11px] text-slate-600 whitespace-nowrap">
                     Saldo:{' '}
                     <strong className={`font-mono-tabular ${netSaldo < 0 ? 'text-rose-700' : 'text-[#004d43]'}`}>

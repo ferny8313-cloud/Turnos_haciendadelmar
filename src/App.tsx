@@ -462,6 +462,10 @@ function TurnosProApp() {
   const [yearEntriesByTeam, setYearEntriesByTeam] = useState<Record<string, ScheduleEntry[]>>({});
   const [loadingYearEntries, setLoadingYearEntries] = useState(false);
   const [entriesMutationTick, setEntriesMutationTick] = useState(0);
+  const accountingWeekCacheRef = useRef<{ mutationKey: string; weeks: Map<string, ScheduleEntry[]> }>({
+    mutationKey: '',
+    weeks: new Map(),
+  });
 
   const [publicTechToken] = useState<string | null>(() =>
     getPublicTechTokenFromUrl()
@@ -718,6 +722,7 @@ function TurnosProApp() {
         setWorkspaces({});
         setMonthEntries({});
         setYearEntriesByTeam({});
+        accountingWeekCacheRef.current = { mutationKey: '', weeks: new Map() };
         setAuthorizedViewers([]);
         setPublicTechLinks([]);
         setSharedWorkspaces([]);
@@ -837,6 +842,7 @@ function TurnosProApp() {
     setWorkspaces({});
     setMonthEntries({});
     setYearEntriesByTeam({});
+    accountingWeekCacheRef.current = { mutationKey: '', weeks: new Map() };
     setPrivateEmpNumbersByTeam({});
 
     const initUserWorkspace = async () => {
@@ -1417,7 +1423,7 @@ function TurnosProApp() {
     if (!uid) return;
 
     const schedules = workspaces[teamId]?.schedules || [];
-    const minBoundary = `${accountingYear - 1}-12-20`;
+    const minBoundary = `${accountingYear - 2}-12-20`;
     const maxBoundary = `${accountingYear + 1}-01-07`;
     const targetWeekIds = Array.from(
       new Set(
@@ -1432,21 +1438,37 @@ function TurnosProApp() {
       return;
     }
 
+    const mutationKey = `${uid}::${teamId}::${activeTeamScheduleCount}::${activeTeamCurrentEntriesCount}::${entriesMutationTick}`;
+    if (accountingWeekCacheRef.current.mutationKey !== mutationKey) {
+      accountingWeekCacheRef.current = { mutationKey, weeks: new Map() };
+    }
+    const cache = accountingWeekCacheRef.current.weeks;
+    const missingWeekIds = targetWeekIds.filter(wId => !cache.has(wId));
+
+    if (missingWeekIds.length === 0) {
+      const combined = targetWeekIds.flatMap(wId => cache.get(wId) || []);
+      setYearEntriesByTeam(prev => ({ ...prev, [teamId]: combined }));
+      return;
+    }
+
     let cancelled = false;
     setLoadingYearEntries(true);
     Promise.all(
-      targetWeekIds.map(wId =>
-        getDocs(query(entriesCol(uid, teamId, wId), where('ownerId', '==', uid), limit(500)))
+      missingWeekIds.map(wId =>
+        getDocs(query(entriesCol(uid, teamId, wId), where('ownerId', '==', uid), limit(500))).then(
+          snap => ({
+            wId,
+            docs: snap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<ScheduleEntry, 'id'>) })),
+          })
+        )
       )
     )
-      .then(snaps => {
+      .then(results => {
         if (cancelled) return;
-        const combined: ScheduleEntry[] = [];
-        snaps.forEach(snap => {
-          snap.docs.forEach(d => {
-            combined.push({ id: d.id, ...(d.data() as Omit<ScheduleEntry, 'id'>) });
-          });
+        results.forEach(({ wId, docs }) => {
+          cache.set(wId, docs);
         });
+        const combined = targetWeekIds.flatMap(wId => cache.get(wId) || []);
         setYearEntriesByTeam(prev => ({ ...prev, [teamId]: combined }));
       })
       .catch(err => {
@@ -2106,10 +2128,14 @@ function TurnosProApp() {
         -365,
         Math.min(365, Number.isFinite(Number(ledger.vacacionesCarryover)) ? Math.round(Number(ledger.vacacionesCarryover) * 100) / 100 : 0)
       ),
-      hExtrasCarryover: Math.max(
-        -1000,
-        Math.min(2000, Number.isFinite(Number(ledger.hExtrasCarryover)) ? Math.round(Number(ledger.hExtrasCarryover) * 100) / 100 : 0)
-      ),
+      ...(typeof ledger.hExtrasCarryover === 'number' && Number.isFinite(ledger.hExtrasCarryover)
+        ? {
+            hExtrasCarryover: Math.max(
+              -1000,
+              Math.min(2000, Math.round(ledger.hExtrasCarryover * 100) / 100)
+            ),
+          }
+        : {}),
       apDate: clampStr(ledger.apDate || '', 40),
       observations: clampStr(ledger.observations || '', 1000),
       months: cleanMonths,
@@ -2205,10 +2231,15 @@ function TurnosProApp() {
             -365,
             Math.min(365, Number.isFinite(Number(existingLedger.vacacionesCarryover)) ? Number(existingLedger.vacacionesCarryover) : 0)
           ),
-          hExtrasCarryover: Math.max(
-            -1000,
-            Math.min(2000, Number.isFinite(Number(existingLedger.hExtrasCarryover)) ? Number(existingLedger.hExtrasCarryover) : 0)
-          ),
+          ...(typeof existingLedger.hExtrasCarryover === 'number' &&
+          Number.isFinite(existingLedger.hExtrasCarryover)
+            ? {
+                hExtrasCarryover: Math.max(
+                  -1000,
+                  Math.min(2000, Math.round(existingLedger.hExtrasCarryover * 100) / 100)
+                ),
+              }
+            : {}),
           apDate: clampStr(existingLedger.apDate || '', 40),
           observations: clampStr(existingLedger.observations || '', 1000),
           months: existingLedger.months || {},
