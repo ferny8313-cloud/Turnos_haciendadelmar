@@ -128,6 +128,7 @@
         "fuerzasMayorAllowance": { "type": "number" },
         "vacacionesAllowance": { "type": "number" },
         "vacacionesCarryover": { "type": "number", "minimum": -365, "maximum": 365 },
+        "hExtrasCarryover": { "type": "number", "minimum": -1000, "maximum": 2000 },
         "apDate": { "type": "string", "maxLength": 40 },
         "observations": { "type": "string", "maxLength": 1000 },
         "months": { "type": "object" }

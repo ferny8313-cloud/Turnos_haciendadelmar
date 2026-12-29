@@ -104,6 +104,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   const [draftApDates, setDraftApDates] = useState<Record<string, string>>({});
   const [draftAllowances, setDraftAllowances] = useState<Record<string, number>>({});
   const [draftCarryovers, setDraftCarryovers] = useState<Record<string, string>>({});
+  const [draftExtrasCarryovers, setDraftExtrasCarryovers] = useState<Record<string, string>>({});
   const [draftObservations, setDraftObservations] = useState<Record<string, string>>({});
   const [syncingAllowances, setSyncingAllowances] = useState(false);
   const [confirmCleanVac, setConfirmCleanVac] = useState(false);
@@ -117,6 +118,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     setDraftApDates({});
     setDraftAllowances({});
     setDraftCarryovers({});
+    setDraftExtrasCarryovers({});
     setDraftObservations({});
   }, [team.id, year]);
 
@@ -395,12 +397,26 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     });
   };
 
+  const getStoredExtrasCarryover = (ledger: AnnualHourLedger): number =>
+    Number.isFinite(Number(ledger.hExtrasCarryover))
+      ? Math.max(-1000, Math.min(2000, round2(Number(ledger.hExtrasCarryover))))
+      : 0;
+
   const summaryKpis = useMemo(() => {
     let totalExtras = 0;
+    let totalExtrasCarryover = 0;
     let totalDisfrutados = 0;
     let totalNoct = 0;
     members.forEach(m => {
       const ledger = getLedgerForMember(m);
+      const storedHeCarry = getStoredExtrasCarryover(ledger);
+      const draftStr = draftExtrasCarryovers[m.id];
+      const parsedDraft =
+        draftStr !== undefined ? Number(String(draftStr).replace(',', '.')) : storedHeCarry;
+      const effHeCarry = Number.isFinite(parsedDraft)
+        ? Math.max(-1000, Math.min(2000, round2(parsedDraft)))
+        : storedHeCarry;
+      totalExtrasCarryover += effHeCarry;
       MONTH_KEYS.forEach(mk => {
         totalExtras += getEffectiveCellNumber(ledger, m.id, mk, 'hExtras').value;
         totalDisfrutados += getEffectiveCellNumber(ledger, m.id, mk, 'disfrutados').value;
@@ -408,14 +424,16 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       });
     });
     const totalExtrasCompensadas = round2(totalExtras * OVERTIME_COMPENSATION_FACTOR);
+    totalExtrasCarryover = round2(totalExtrasCarryover);
     return {
       totalExtras: round2(totalExtras),
+      totalExtrasCarryover,
       totalExtrasCompensadas,
       totalDisfrutados: round2(totalDisfrutados),
-      saldoNeto: round2(totalExtrasCompensadas - totalDisfrutados),
+      saldoNeto: round2(totalExtrasCompensadas + totalExtrasCarryover - totalDisfrutados),
       totalNoct: round2(totalNoct),
     };
-  }, [members, ws.ledgers, syncedStatsByMemberMonth, year]);
+  }, [members, ws.ledgers, syncedStatsByMemberMonth, year, draftExtrasCarryovers]);
 
   const buildPdfPayload = () =>
     visibleMembers.map(member => {
@@ -425,8 +443,11 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
 
       const hExtSum = sumByKey('hExtras');
       const hExtComp = round2(hExtSum * OVERTIME_COMPENSATION_FACTOR);
+      const hExtCarry = getStoredExtrasCarryover(ledger);
       const disfSum = sumByKey('disfrutados');
-      const net = round2(hExtComp - disfSum);
+      const net = round2(hExtComp + hExtCarry - disfSum);
+      const carryLabel =
+        hExtCarry !== 0 ? ` (${hExtCarry > 0 ? '+' : ''}${formatNum(hExtCarry)} ant.)` : '';
 
       return {
         memberName: member.name,
@@ -439,7 +460,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           if (c.key === 'hExtras') {
             extra = `×1,75 = ${formatNum(hExtComp)} h`;
           } else if (c.key === 'disfrutados') {
-            extra = `Quedan ${formatNum(net)} h`;
+            extra = `Quedan ${formatNum(net)} h${carryLabel}`;
           } else if (c.hasAllowance === 'fuerzasMayorAllowance') {
             const fmBolsa = ledger.fuerzasMayorAllowance ?? 32;
             extra = `${formatNum(round2(fmBolsa - sum))} / ${formatNum(fmBolsa)}`;
@@ -466,6 +487,10 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           };
         }),
         netBalance: `${formatNum(net)} h`,
+        netFormula:
+          hExtCarry !== 0
+            ? `(H.E.×1,75)${hExtCarry > 0 ? '+' : ''}${formatNum(hExtCarry)}ant.-Disf.`
+            : '(H.Extras×1,75)-Disf.',
       };
     });
 
@@ -475,9 +500,12 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       const ledger = getLedgerForMember(member);
       const hExt = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'hExtras').value, 0);
       const hExtComp = round2(hExt * OVERTIME_COMPENSATION_FACTOR);
+      const hExtCarry = getStoredExtrasCarryover(ledger);
       const disf = MONTH_KEYS.reduce((a, mk) => a + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value, 0);
-      const net = round2(hExtComp - disf);
+      const net = round2(hExtComp + hExtCarry - disf);
       const apDateText = getEffectiveApDateText(ledger, member.id);
+      const carryLabel =
+        hExtCarry !== 0 ? ` (${hExtCarry > 0 ? '+' : ''}${formatNum(hExtCarry)} ant.)` : '';
 
       lines.push(`"${member.name}";"Año ${year}";${SHORT_MONTH_LABELS.join(';')};SUMA;SUMA / BOLSA;A.P.`);
       CONCEPT_ROWS.forEach((c, rIdx) => {
@@ -493,7 +521,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         if (c.key === 'hExtras') {
           extra = `x1,75 = ${formatNum(hExtComp)} h`;
         } else if (c.key === 'disfrutados') {
-          extra = `Quedan ${formatNum(net)} h`;
+          extra = `Quedan ${formatNum(net)} h${carryLabel}`;
         } else if (c.hasAllowance === 'fuerzasMayorAllowance') {
           const fmBolsa = ledger.fuerzasMayorAllowance ?? 32;
           extra = `${formatNum(round2(fmBolsa - sum))} / ${formatNum(fmBolsa)}`;
@@ -511,7 +539,11 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         }
         lines.push([`"${c.label}"`, '', ...vals, formatNum(sum), `"${extra}"`, rIdx === 0 ? apDateText : ''].join(';'));
       });
-      lines.push(`"TOTAL SALDO (H.Extras x1,75 - Disfrutados)";;;;;;;;;;;;;"${formatNum(net)} h";"(1h = 1,75h)";`);
+      const totalLabel =
+        hExtCarry !== 0
+          ? `TOTAL SALDO (H.Extras x1,75 ${hExtCarry > 0 ? '+' : '-'} ${formatNum(Math.abs(hExtCarry))} ant. - Disfrutados)`
+          : 'TOTAL SALDO (H.Extras x1,75 - Disfrutados)';
+      lines.push(`"${totalLabel}";;;;;;;;;;;;;"${formatNum(net)} h";"(1h = 1,75h)";`);
       if (ledger.observations && ledger.observations.trim()) {
         lines.push(`"OBSERVACIONES";"${ledger.observations.replace(/"/g, '""').trim()}"`);
       }
@@ -752,7 +784,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             {formatNum(summaryKpis.saldoNeto)} h
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
-            (H.Extras × 1,75) − Disfrutados
+            {summaryKpis.totalExtrasCarryover !== 0
+              ? `(H.E. × 1,75) ${summaryKpis.totalExtrasCarryover > 0 ? '+' : '−'} ${formatNum(Math.abs(summaryKpis.totalExtrasCarryover))} h (${year - 1}) − Disf.`
+              : '(H.Extras × 1,75) − Disfrutados'}
           </div>
         </div>
         <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
@@ -805,11 +839,20 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
               0
             );
             const hExtrasCompensadas = round2(hExtrasSum * OVERTIME_COMPENSATION_FACTOR);
+            const storedExtrasCarry = getStoredExtrasCarryover(ledger);
+            const extrasCarryDraftStr = draftExtrasCarryovers[member.id];
+            const parsedExtrasCarryDraft =
+              extrasCarryDraftStr !== undefined
+                ? Number(String(extrasCarryDraftStr).replace(',', '.'))
+                : storedExtrasCarry;
+            const hExtrasCarryover = Number.isFinite(parsedExtrasCarryDraft)
+              ? Math.max(-1000, Math.min(2000, round2(parsedExtrasCarryDraft)))
+              : storedExtrasCarry;
             const disfrutadosSum = MONTH_KEYS.reduce(
               (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'disfrutados').value,
               0
             );
-            const netSaldo = round2(hExtrasCompensadas - disfrutadosSum);
+            const netSaldo = round2(hExtrasCompensadas + hExtrasCarryover - disfrutadosSum);
 
             return (
               <div key={member.id} className="space-y-1.5">
@@ -1026,14 +1069,29 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                 = {formatNum(hExtrasCompensadas)} h
                               </span>
                             ) : concept.key === 'disfrutados' ? (
-                              <span
-                                className={`font-semibold ${
-                                  netSaldo >= 0 ? 'text-[#004d43]' : 'text-rose-700'
-                                }`}
-                                title="Saldo restante tras descontar disfrutados de H.Extras × 1,75"
-                              >
-                                Quedan {formatNum(netSaldo)} h
-                              </span>
+                              <div className="flex flex-col items-center justify-center leading-tight">
+                                <span
+                                  className={`font-semibold ${
+                                    netSaldo >= 0 ? 'text-[#004d43]' : 'text-rose-700'
+                                  }`}
+                                  title={
+                                    hExtrasCarryover !== 0
+                                      ? `Saldo = ${formatNum(hExtrasCompensadas)} (H.E.×1,75) ${hExtrasCarryover > 0 ? '+' : '−'} ${formatNum(Math.abs(hExtrasCarryover))} (${year - 1}) − ${formatNum(disfrutadosSum)} disfrutadas`
+                                      : 'Saldo restante tras descontar disfrutados de H.Extras × 1,75'
+                                  }
+                                >
+                                  Quedan {formatNum(netSaldo)} h
+                                </span>
+                                {hExtrasCarryover !== 0 && (
+                                  <span
+                                    className={`text-[9.5px] font-semibold mt-0.5 ${
+                                      hExtrasCarryover > 0 ? 'text-emerald-700' : 'text-rose-700'
+                                    }`}
+                                  >
+                                    {hExtrasCarryover > 0 ? `+${formatNum(hExtrasCarryover)}` : formatNum(hExtrasCarryover)} h ant.
+                                  </span>
+                                )}
+                              </div>
                             ) : concept.hasAllowance === 'fuerzasMayorAllowance' ? (
                               <div className="flex items-center justify-center gap-1">
                                 <span className="font-semibold text-slate-800">
@@ -1176,20 +1234,88 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                         {formatNum(netSaldo)} h
                       </td>
                       <td colSpan={2} className="px-2 py-2 text-center text-[11px] font-normal text-slate-700 bg-[#edf3f1]">
-                        (H.Extras × 1,75) − Disfrutados ({formatNum(hExtrasCompensadas)} − {formatNum(disfrutadosSum)})
+                        {hExtrasCarryover !== 0
+                          ? `(H.E.×1,75) ${hExtrasCarryover > 0 ? '+' : '−'} ${formatNum(Math.abs(hExtrasCarryover))} ant. − Disf. (${formatNum(hExtrasCompensadas)} ${hExtrasCarryover > 0 ? '+' : '−'} ${formatNum(Math.abs(hExtrasCarryover))} − ${formatNum(disfrutadosSum)})`
+                          : `(H.Extras × 1,75) − Disfrutados (${formatNum(hExtrasCompensadas)} − ${formatNum(disfrutadosSum)})`}
                       </td>
                     </tr>
                   </tfoot>
                 </table>
               </ZoomableGridWrapper>
-              <div className="bg-[#f6f8f7] border border-[#d8e1de] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+              <div className="bg-[#f6f8f7] border border-[#d8e1de] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                <div className="flex items-center gap-2 shrink-0">
+                  <label
+                    htmlFor={`he-carry-${member.id}`}
+                    className="font-semibold text-[#006356] whitespace-nowrap"
+                    title={`Horas extras ya compensadas pendientes de disfrutar de ${year - 1} (se suman directamente al saldo de ${year} sin volver a multiplicar ×1,75). Usa negativo si se disfrutó de más.`}
+                  >
+                    H.E. {year - 1} (h):
+                  </label>
+                  {readOnly ? (
+                    <span
+                      className={`font-mono-tabular font-bold px-2 py-0.5 rounded border ${
+                        hExtrasCarryover > 0
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : hExtrasCarryover < 0
+                          ? 'bg-rose-50 border-rose-200 text-rose-700'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {hExtrasCarryover > 0 ? `+${formatNum(hExtrasCarryover)}` : formatNum(hExtrasCarryover)} h
+                    </span>
+                  ) : (
+                    <input
+                      id={`he-carry-${member.id}`}
+                      type="text"
+                      inputMode="decimal"
+                      value={extrasCarryDraftStr !== undefined ? extrasCarryDraftStr : String(storedExtrasCarry)}
+                      onChange={e =>
+                        setDraftExtrasCarryovers(prev => ({
+                          ...prev,
+                          [member.id]: e.target.value,
+                        }))
+                      }
+                      onBlur={e => {
+                        const raw = e.target.value.trim().replace(',', '.');
+                        const parsed = raw === '' || raw === '-' || raw === '+' ? 0 : Number(raw);
+                        const safe = Number.isFinite(parsed)
+                          ? Math.max(-1000, Math.min(2000, round2(parsed)))
+                          : storedExtrasCarry;
+                        setDraftExtrasCarryovers(prev => {
+                          const next = { ...prev };
+                          delete next[member.id];
+                          return next;
+                        });
+                        if (safe !== storedExtrasCarry) {
+                          onSaveLedger({ ...ledger, hExtrasCarryover: safe });
+                        }
+                      }}
+                      placeholder="0"
+                      title={`Ej. escribe 14 si en ${year - 1} quedaron +14 h pendientes en el saldo compensado (se suman directo al contador de ${year}).`}
+                      className={`w-16 text-center rounded-lg border px-2 py-1 text-xs font-mono-tabular font-bold bg-white ${
+                        hExtrasCarryover > 0
+                          ? 'border-emerald-300 text-emerald-800'
+                          : hExtrasCarryover < 0
+                          ? 'border-rose-300 text-rose-700'
+                          : 'border-slate-300 text-slate-700'
+                      }`}
+                    />
+                  )}
+                  <span className="text-[11px] text-slate-600 whitespace-nowrap">
+                    Saldo:{' '}
+                    <strong className={`font-mono-tabular ${netSaldo < 0 ? 'text-rose-700' : 'text-[#004d43]'}`}>
+                      {formatNum(netSaldo)} h
+                    </strong>
+                  </span>
+                </div>
+
                 <div className="flex items-center gap-2 shrink-0">
                   <label
                     htmlFor={`carry-${member.id}`}
                     className="font-semibold text-[#004d43] whitespace-nowrap"
                     title={`Usa positivo (+4) si le quedaron días pendientes de ${year - 1}, o negativo (-2) si disfrutó días de más en ${year - 1}`}
                   >
-                    Arrastre {year - 1}:
+                    Vac. {year - 1} (d):
                   </label>
                   {readOnly ? (
                     <span

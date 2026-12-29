@@ -2106,6 +2106,10 @@ function TurnosProApp() {
         -365,
         Math.min(365, Number.isFinite(Number(ledger.vacacionesCarryover)) ? Math.round(Number(ledger.vacacionesCarryover) * 100) / 100 : 0)
       ),
+      hExtrasCarryover: Math.max(
+        -1000,
+        Math.min(2000, Number.isFinite(Number(ledger.hExtrasCarryover)) ? Math.round(Number(ledger.hExtrasCarryover) * 100) / 100 : 0)
+      ),
       apDate: clampStr(ledger.apDate || '', 40),
       observations: clampStr(ledger.observations || '', 1000),
       months: cleanMonths,
@@ -2200,6 +2204,10 @@ function TurnosProApp() {
           vacacionesCarryover: Math.max(
             -365,
             Math.min(365, Number.isFinite(Number(existingLedger.vacacionesCarryover)) ? Number(existingLedger.vacacionesCarryover) : 0)
+          ),
+          hExtrasCarryover: Math.max(
+            -1000,
+            Math.min(2000, Number.isFinite(Number(existingLedger.hExtrasCarryover)) ? Number(existingLedger.hExtrasCarryover) : 0)
           ),
           apDate: clampStr(existingLedger.apDate || '', 40),
           observations: clampStr(existingLedger.observations || '', 1000),

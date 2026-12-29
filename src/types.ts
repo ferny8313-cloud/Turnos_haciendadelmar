@@ -130,6 +130,7 @@ export interface AnnualHourLedger {
   fuerzasMayorAllowance: number;
   vacacionesAllowance: number;
   vacacionesCarryover?: number;
+  hExtrasCarryover?: number;
   apDate: string;
   observations: string;
   months: Record<string, AnnualMonthHours>;

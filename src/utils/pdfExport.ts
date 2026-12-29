@@ -740,6 +740,7 @@ export function exportAccountingPdf(params: {
     observations?: string;
     rows: Array<{ label: string; months: string[]; sum: string; extra: string }>;
     netBalance: string;
+    netFormula?: string;
   }>;
 }) {
   const { team, year, ledgers } = params;
@@ -779,7 +780,7 @@ export function exportAccountingPdf(params: {
       r.extra,
       rIdx === 0 ? item.apDate || '—' : '',
     ]);
-    body.push(['TOTAL', '', ...monthsShort.map(() => ''), item.netBalance, '(H.Extras×1,75)-Disf.', '']);
+    body.push(['TOTAL', '', ...monthsShort.map(() => ''), item.netBalance, item.netFormula || '(H.Extras×1,75)-Disf.', '']);
 
     autoTable(pdfDoc, {
       startY: currentY,
