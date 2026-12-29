@@ -19,6 +19,8 @@ import {
   getSuggestedContractUpdate,
   isAbsenceShift,
   isApShift,
+  isItShift,
+  isMarriageLeaveShift,
   isPermisoRetribuidoShift,
   ledgerIdFromYearMember,
   MONTH_KEYS,
@@ -28,6 +30,12 @@ import {
   sortTeamMembers,
 } from '../utils/dateAndShift';
 import { exportAccountingPdf } from '../utils/pdfExport';
+import {
+  HolidayItem,
+  loadHolidaysForTeamYear,
+  resetHolidaysForTeamYear,
+  saveHolidaysForTeamYear,
+} from '../utils/holidays';
 import { ZoomableGridWrapper } from './ZoomableGridWrapper';
 
 const SHORT_MONTH_LABELS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -43,6 +51,8 @@ const CONCEPT_ROWS: Array<{
   isNightRow?: boolean;
   isVacRow?: boolean;
   isApRow?: boolean;
+  isItRow?: boolean;
+  isOtrosRow?: boolean;
   isExtraRow?: boolean;
   hasAllowance?: 'fuerzasMayorAllowance' | 'vacacionesAllowance' | 'apAllowance';
 }> = [
@@ -51,10 +61,10 @@ const CONCEPT_ROWS: Array<{
   { key: 'fuerzasMayor', label: 'H.Fuerzas Mayor', hasAllowance: 'fuerzasMayorAllowance' },
   { key: 'vacaciones', label: 'Vacaciones (días)', isVacRow: true, hasAllowance: 'vacacionesAllowance' },
   { key: 'asuntosPropios', label: 'Asuntos propios (AP)', isApRow: true, hasAllowance: 'apAllowance' },
-  { key: 'bajasHoras', label: 'Bajas - Horas' },
+  { key: 'bajasHoras', label: 'Bajas (IT) - Horas', isItRow: true },
   { key: 'formacion', label: 'Formación' },
   { key: 'ccooHoras', label: 'CC.OO. Horas' },
-  { key: 'otros', label: 'Otros' },
+  { key: 'otros', label: 'Otros (MAT...)', isOtrosRow: true },
   { key: 'nocturnidadManual', label: 'Nocturnidad', isNightRow: true },
 ];
 
@@ -119,7 +129,26 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   const [savingCarryovers, setSavingCarryovers] = useState(false);
   const [confirmCleanVac, setConfirmCleanVac] = useState(false);
   const [cleaningVac, setCleaningVac] = useState(false);
+  const [cleaningIt, setCleaningIt] = useState(false);
   const [pushedNextYearNotice, setPushedNextYearNotice] = useState<string | null>(null);
+  const [holidaysState, setHolidaysState] = useState<{ holidays: HolidayItem[]; isCustom: boolean }>(() =>
+    loadHolidaysForTeamYear(team.id, year)
+  );
+  const [showHolidaysModal, setShowHolidaysModal] = useState(false);
+  const [newHolidayDate, setNewHolidayDate] = useState('');
+  const [newHolidayName, setNewHolidayName] = useState('');
+
+  useEffect(() => {
+    setHolidaysState(loadHolidaysForTeamYear(team.id, year));
+    setNewHolidayDate('');
+    setNewHolidayName('');
+  }, [team.id, year]);
+
+  const holidayMap = useMemo(() => {
+    const m = new Map<string, HolidayItem>();
+    holidaysState.holidays.forEach(h => m.set(h.date, h));
+    return m;
+  }, [holidaysState.holidays]);
 
   const members = sortTeamMembers(ws.teamMembers.filter(m => m.active));
   const visibleMembers =
@@ -139,11 +168,13 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     [ws.schedules]
   );
 
-  // Sync monthly night hours, vacation days (V), AP days (AP — NOT P!), P/partial comp. H.E. hours (disfrutados), sick-leave hours (IT/BE/ENF), training hours (C), union hours (LS), and extra hours from schedule entries
+  // Sync monthly night hours, vacation days (V), AP days (AP — NOT P!), P/partial comp. H.E. hours (disfrutados), IT sick-leave days/hours (excluding BE), marriage leave days/hours (MAT -> Otros, NOT H.E.!), training hours (C), union hours (LS), and extra hours from schedule entries
   const {
     syncedStatsByMemberMonth,
     syncedApDatesByMember,
     syncedVacDatesByMemberMonth,
+    syncedItDatesByMemberMonth,
+    syncedMatDatesByMemberMonth,
     syncedPrevExtrasByMemberMonth,
     syncedPrevDisfByMemberMonth,
   } = useMemo(() => {
@@ -156,7 +187,10 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         pDays: number;
         pHours: number;
         partialCompHours: number;
+        sickDays: number;
         sickHours: number;
+        marriageDays: number;
+        marriageHours: number;
         trainingHours: number;
         unionHours: number;
         extraHours: number;
@@ -167,6 +201,8 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     const prevDisfMap = new Map<string, number>();
     const apDatesMap = new Map<string, Set<string>>();
     const vacDatesMap = new Map<string, Set<string>>();
+    const itDatesMap = new Map<string, Set<string>>();
+    const matDatesMap = new Map<string, Set<string>>();
     const seenEntryKeys = new Set<string>();
     const seenPrevEntryKeys = new Set<string>();
     const seenAbsenceDates = new Set<string>();
@@ -230,7 +266,10 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         pDays: 0,
         pHours: 0,
         partialCompHours: 0,
+        sickDays: 0,
         sickHours: 0,
+        marriageDays: 0,
+        marriageHours: 0,
         trainingHours: 0,
         unionHours: 0,
         extraHours: 0,
@@ -252,36 +291,68 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
 
       if (sh) {
         const code = normalizeCodeKey(sh.code);
-        cur.nightHours += computeShiftNightHours(sh, member);
-        if (isAbsenceShift(sh)) {
+        if (isItShift(sh)) {
           if (!seenAbsenceDates.has(uniqAbsKey)) {
             seenAbsenceDates.add(uniqAbsKey);
-            if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') {
-              cur.vacDays += 1;
-              if (!vacDatesMap.has(k)) vacDatesMap.set(k, new Set());
-              vacDatesMap.get(k)!.add(dateIso);
-            } else if (isApShift(sh)) {
-              cur.apDays += 1;
-              const ddmmyyyy = `${String(dayDt.getDate()).padStart(2, '0')}/${String(dayDt.getMonth() + 1).padStart(
-                2,
-                '0'
-              )}/${dayDt.getFullYear()}`;
-              if (!apDatesMap.has(e.memberId)) apDatesMap.set(e.memberId, new Set());
-              apDatesMap.get(e.memberId)!.add(ddmmyyyy);
-            } else if (isPermisoRetribuidoShift(sh)) {
-              cur.pDays += 1;
-              cur.pHours = round2(cur.pHours + (compH > 0 ? compH : stdDayHours));
-            } else if (code === 'IT' || code === 'BE' || code === 'ENF' || sh.id === 'estado_enfermo' || sh.id === 'estado_be') {
-              cur.sickHours = round2(cur.sickHours + stdDayHours);
-            } else if (code === 'C' || sh.id === 'estado_curso') {
-              cur.trainingHours = round2(cur.trainingHours + stdDayHours);
-            } else if (code === 'LS' || sh.id === 'estado_ls') {
-              cur.unionHours = round2(cur.unionHours + stdDayHours);
-            }
+            cur.sickDays += 1;
+            cur.sickHours = round2(cur.sickHours + stdDayHours);
+            if (!itDatesMap.has(k)) itDatesMap.set(k, new Set());
+            itDatesMap.get(k)!.add(dateIso);
           }
-        } else if (compH > 0) {
-          cur.partialCompHours = round2(cur.partialCompHours + compH);
-          cur.pHours = round2(cur.pHours + compH);
+        } else if (isMarriageLeaveShift(sh)) {
+          if (!seenAbsenceDates.has(uniqAbsKey)) {
+            seenAbsenceDates.add(uniqAbsKey);
+            cur.marriageDays += 1;
+            cur.marriageHours = round2(cur.marriageHours + stdDayHours);
+            if (!matDatesMap.has(k)) matDatesMap.set(k, new Set());
+            matDatesMap.get(k)!.add(dateIso);
+          }
+        } else {
+          cur.nightHours += computeShiftNightHours(sh, member);
+          if (isAbsenceShift(sh)) {
+            if (!seenAbsenceDates.has(uniqAbsKey)) {
+              seenAbsenceDates.add(uniqAbsKey);
+              if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') {
+                cur.vacDays += 1;
+                if (!vacDatesMap.has(k)) vacDatesMap.set(k, new Set());
+                vacDatesMap.get(k)!.add(dateIso);
+              } else if (isApShift(sh)) {
+                cur.apDays += 1;
+                const ddmmyyyy = `${String(dayDt.getDate()).padStart(2, '0')}/${String(dayDt.getMonth() + 1).padStart(
+                  2,
+                  '0'
+                )}/${dayDt.getFullYear()}`;
+                if (!apDatesMap.has(e.memberId)) apDatesMap.set(e.memberId, new Set());
+                apDatesMap.get(e.memberId)!.add(ddmmyyyy);
+              } else if (isPermisoRetribuidoShift(sh)) {
+                cur.pDays += 1;
+                cur.pHours = round2(cur.pHours + (compH > 0 ? compH : stdDayHours));
+              } else if (code === 'C' || sh.id === 'estado_curso') {
+                cur.trainingHours = round2(cur.trainingHours + stdDayHours);
+              } else if (code === 'LS' || sh.id === 'estado_ls') {
+                cur.unionHours = round2(cur.unionHours + stdDayHours);
+              }
+            }
+          } else if (compH > 0) {
+            cur.partialCompHours = round2(cur.partialCompHours + compH);
+            cur.pHours = round2(cur.pHours + compH);
+          }
+        }
+      } else if (isItShift({ id: e.shiftTypeId, code: '', name: '' })) {
+        if (!seenAbsenceDates.has(uniqAbsKey)) {
+          seenAbsenceDates.add(uniqAbsKey);
+          cur.sickDays += 1;
+          cur.sickHours = round2(cur.sickHours + stdDayHours);
+          if (!itDatesMap.has(k)) itDatesMap.set(k, new Set());
+          itDatesMap.get(k)!.add(dateIso);
+        }
+      } else if (isMarriageLeaveShift({ id: e.shiftTypeId, code: '', name: '' })) {
+        if (!seenAbsenceDates.has(uniqAbsKey)) {
+          seenAbsenceDates.add(uniqAbsKey);
+          cur.marriageDays += 1;
+          cur.marriageHours = round2(cur.marriageHours + stdDayHours);
+          if (!matDatesMap.has(k)) matDatesMap.set(k, new Set());
+          matDatesMap.get(k)!.add(dateIso);
         }
       } else if (compH > 0) {
         cur.partialCompHours = round2(cur.partialCompHours + compH);
@@ -307,10 +378,22 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       sortedVacDates.set(key, Array.from(set).sort());
     });
 
+    const sortedItDates = new Map<string, string[]>();
+    itDatesMap.forEach((set, key) => {
+      sortedItDates.set(key, Array.from(set).sort());
+    });
+
+    const sortedMatDates = new Map<string, string[]>();
+    matDatesMap.forEach((set, key) => {
+      sortedMatDates.set(key, Array.from(set).sort());
+    });
+
     return {
       syncedStatsByMemberMonth: map,
       syncedApDatesByMember: sortedApDates,
       syncedVacDatesByMemberMonth: sortedVacDates,
+      syncedItDatesByMemberMonth: sortedItDates,
+      syncedMatDatesByMemberMonth: sortedMatDates,
       syncedPrevExtrasByMemberMonth: prevExtrasMap,
       syncedPrevDisfByMemberMonth: prevDisfMap,
     };
@@ -375,7 +458,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         }
         const explicitDisf = mData?.disfrutados;
         const syncedDisf = syncedPrevDisfByMemberMonth.get(`${m.id}__${mk}`) || 0;
-        if (typeof explicitDisf === 'number' && Number.isFinite(explicitDisf) && !(explicitDisf === 0 && syncedDisf > 0)) {
+        if (typeof explicitDisf === 'number' && Number.isFinite(explicitDisf)) {
           prevDisfSum += explicitDisf;
         } else {
           prevDisfSum += syncedDisf;
@@ -466,8 +549,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         const planDates = planVacDatesByMemberMonth.map.get(key) || [];
         const mData = ledger.months?.[mk];
         const explicit = mData?.vacaciones;
-        const isManual =
-          typeof explicit === 'number' && !(explicit === 0 && schedDates.length > 0);
+        const isManual = typeof explicit === 'number' && Number.isFinite(explicit);
         const accValue = isManual ? (explicit as number) : schedDates.length;
         const planSet = new Set(planDates);
         const extraInSched = schedDates.filter(d => !planSet.has(d));
@@ -488,53 +570,117 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     return items;
   }, [members, ws.ledgers, year, team.ownerId, planVacDatesByMemberMonth, syncedVacDatesByMemberMonth]);
 
+  const itDiscrepancies = useMemo(() => {
+    const items: Array<{
+      member: TeamMember;
+      monthKey: string;
+      monthLabel: string;
+      manualHours: number;
+      syncedHours: number;
+      syncedDays: number;
+    }> = [];
+    members.forEach(m => {
+      const targetId = ledgerIdFromYearMember(year, m.id);
+      const ledger = (ws.ledgers || []).find(
+        l => l.id === targetId || (l.year === year && l.memberId === m.id)
+      );
+      if (!ledger) return;
+      MONTH_KEYS.forEach((mk, idx) => {
+        const explicit = ledger.months?.[mk]?.bajasHoras;
+        if (typeof explicit !== 'number' || !Number.isFinite(explicit)) return;
+        const st = syncedStatsByMemberMonth.get(`${m.id}__${mk}`);
+        const syncedHours = st ? round2(st.sickHours) : 0;
+        const syncedDays = st ? st.sickDays : 0;
+        if (round2(explicit) !== syncedHours) {
+          items.push({
+            member: m,
+            monthKey: mk,
+            monthLabel: SHORT_MONTH_LABELS[idx],
+            manualHours: round2(explicit),
+            syncedHours,
+            syncedDays,
+          });
+        }
+      });
+    });
+    return items;
+  }, [members, ws.ledgers, year, syncedStatsByMemberMonth]);
+
+  const itHolidaysByMember = useMemo(() => {
+    const result = new Map<string, HolidayItem[]>();
+    members.forEach(m => {
+      const hitSet = new Set<string>();
+      MONTH_KEYS.forEach(mk => {
+        const dates = syncedItDatesByMemberMonth.get(`${m.id}__${mk}`) || [];
+        dates.forEach(iso => {
+          if (holidayMap.has(iso)) hitSet.add(iso);
+        });
+      });
+      if (hitSet.size > 0) {
+        const list = Array.from(hitSet)
+          .sort()
+          .map(iso => holidayMap.get(iso)!)
+          .filter(Boolean);
+        result.set(m.id, list);
+      }
+    });
+    return result;
+  }, [members, syncedItDatesByMemberMonth, holidayMap]);
+
+  const itHolidaySummaryList = useMemo(() => {
+    return members
+      .map(m => {
+        const list = itHolidaysByMember.get(m.id);
+        if (!list || list.length === 0) return null;
+        const ledger = (ws.ledgers || []).find(
+          l => l.id === ledgerIdFromYearMember(year, m.id) || (l.year === year && l.memberId === m.id)
+        );
+        const base = resolveMemberVacationAllowance(m, ledger?.vacacionesAllowance);
+        return { member: m, holidays: list, base, adjusted: round2(base - list.length) };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [members, itHolidaysByMember, ws.ledgers, year]);
+
   const getEffectiveCellNumber = (
     ledger: AnnualHourLedger,
     memberId: string,
     mKey: string,
     concept: AccountingConceptKey
-  ): { value: number; isSynced: boolean } => {
+  ): { value: number; isSynced: boolean; isManual: boolean } => {
     const mData = ledger.months?.[mKey];
     const explicit = mData?.[concept];
     const synced = syncedStatsByMemberMonth.get(`${memberId}__${mKey}`);
-    if (
-      typeof explicit === 'number' &&
-      !(concept === 'hExtras' && explicit === 0 && synced && synced.extraHours > 0) &&
-      !(concept === 'disfrutados' && explicit === 0 && synced && synced.pHours > 0) &&
-      !(concept === 'bajasHoras' && explicit === 0 && synced && synced.sickHours > 0) &&
-      !(concept === 'formacion' && explicit === 0 && synced && synced.trainingHours > 0) &&
-      !(concept === 'ccooHoras' && explicit === 0 && synced && synced.unionHours > 0) &&
-      !(concept === 'nocturnidadManual' && explicit === 0 && synced && synced.nightHours > 0) &&
-      !(concept === 'vacaciones' && explicit === 0 && synced && synced.vacDays > 0) &&
-      !(concept === 'asuntosPropios' && explicit === 0 && synced && synced.apDays > 0)
-    ) {
-      return { value: explicit, isSynced: false };
+    if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+      return { value: explicit, isSynced: false, isManual: true };
     }
     if (concept === 'hExtras' && synced && synced.extraHours > 0) {
-      return { value: round2(synced.extraHours), isSynced: true };
+      return { value: round2(synced.extraHours), isSynced: true, isManual: false };
     }
     if (concept === 'disfrutados' && synced && synced.pHours > 0) {
-      return { value: round2(synced.pHours), isSynced: true };
+      return { value: round2(synced.pHours), isSynced: true, isManual: false };
     }
     if (concept === 'bajasHoras' && synced && synced.sickHours > 0) {
-      return { value: round2(synced.sickHours), isSynced: true };
+      return { value: round2(synced.sickHours), isSynced: true, isManual: false };
     }
     if (concept === 'formacion' && synced && synced.trainingHours > 0) {
-      return { value: round2(synced.trainingHours), isSynced: true };
+      return { value: round2(synced.trainingHours), isSynced: true, isManual: false };
     }
     if (concept === 'ccooHoras' && synced && synced.unionHours > 0) {
-      return { value: round2(synced.unionHours), isSynced: true };
+      return { value: round2(synced.unionHours), isSynced: true, isManual: false };
+    }
+    if (concept === 'otros' && synced && synced.marriageHours > 0) {
+      return { value: round2(synced.marriageHours), isSynced: true, isManual: false };
     }
     if (concept === 'nocturnidadManual' && synced && synced.nightHours > 0) {
-      return { value: round2(synced.nightHours), isSynced: true };
+      return { value: round2(synced.nightHours), isSynced: true, isManual: false };
     }
     if (concept === 'vacaciones' && synced && synced.vacDays > 0) {
-      return { value: synced.vacDays, isSynced: true };
+      return { value: synced.vacDays, isSynced: true, isManual: false };
     }
     if (concept === 'asuntosPropios' && synced && synced.apDays > 0) {
-      return { value: synced.apDays, isSynced: true };
+      return { value: synced.apDays, isSynced: true, isManual: false };
     }
-    return { value: 0, isSynced: false };
+    return { value: 0, isSynced: false, isManual: false };
   };
 
   const commitCellEdit = async (
@@ -728,12 +874,29 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             const carry = Number.isFinite(Number(ledger.vacacionesCarryover))
               ? Number(ledger.vacacionesCarryover)
               : 0;
-            const effBolsa = round2(baseBolsa + carry);
+            const itHolList = itHolidaysByMember.get(member.id) || [];
+            const itHolCount = itHolList.length;
+            const effBolsa = round2(baseBolsa + carry - itHolCount);
             const rem = round2(effBolsa - sum);
-            const carryNote = carry !== 0 ? ` (${carry > 0 ? '+' : ''}${formatNum(carry)} ant.)` : '';
-            extra = `${formatNum(rem)} / ${formatNum(effBolsa)}${carryNote}`;
+            const notes: string[] = [];
+            if (carry !== 0) notes.push(`${carry > 0 ? '+' : ''}${formatNum(carry)} ant.`);
+            if (itHolCount > 0) notes.push(`-${itHolCount} fest.IT`);
+            const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+            extra = `${formatNum(rem)} / ${formatNum(effBolsa)}${suffix}`;
           } else if (c.hasAllowance === 'apAllowance') {
             extra = `${formatNum(round2(DEFAULT_AP_DAYS - sum))} / ${DEFAULT_AP_DAYS}`;
+          } else if (c.isItRow) {
+            const itDays = MONTH_KEYS.reduce(
+              (acc, mk) => acc + (syncedStatsByMemberMonth.get(`${member.id}__${mk}`)?.sickDays || 0),
+              0
+            );
+            extra = itDays > 0 ? `${itDays} d IT` : '';
+          } else if (c.isOtrosRow) {
+            const matDays = MONTH_KEYS.reduce(
+              (acc, mk) => acc + (syncedStatsByMemberMonth.get(`${member.id}__${mk}`)?.marriageDays || 0),
+              0
+            );
+            extra = matDays > 0 ? `${matDays} d MAT` : '';
           }
           return {
             label: c.label,
@@ -789,12 +952,33 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           const carry = Number.isFinite(Number(ledger.vacacionesCarryover))
             ? Number(ledger.vacacionesCarryover)
             : 0;
-          const effBolsa = round2(baseBolsa + carry);
+          const itHolList = itHolidaysByMember.get(member.id) || [];
+          const itHolCount = itHolList.length;
+          const effBolsa = round2(baseBolsa + carry - itHolCount);
           const rem = round2(effBolsa - sum);
-          const carryNote = carry !== 0 ? ` (${carry > 0 ? '+' : ''}${formatNum(carry)} ant.)` : '';
-          extra = `${formatNum(rem)} / ${formatNum(effBolsa)}${carryNote}`;
+          const notes: string[] = [];
+          if (carry !== 0) notes.push(`${carry > 0 ? '+' : ''}${formatNum(carry)} ant.`);
+          if (itHolCount > 0) {
+            notes.push(
+              `-${itHolCount} fest. IT: ${itHolList.map(h => `${h.date.slice(8, 10)}/${h.date.slice(5, 7)}`).join(', ')}`
+            );
+          }
+          const suffix = notes.length > 0 ? ` (${notes.join(' · ')})` : '';
+          extra = `${formatNum(rem)} / ${formatNum(effBolsa)}${suffix}`;
         } else if (c.hasAllowance === 'apAllowance') {
           extra = `${formatNum(round2(DEFAULT_AP_DAYS - sum))} / ${DEFAULT_AP_DAYS}`;
+        } else if (c.isItRow) {
+          const itDays = MONTH_KEYS.reduce(
+            (acc, mk) => acc + (syncedStatsByMemberMonth.get(`${member.id}__${mk}`)?.sickDays || 0),
+            0
+          );
+          extra = itDays > 0 ? `${itDays} d IT` : '';
+        } else if (c.isOtrosRow) {
+          const matDays = MONTH_KEYS.reduce(
+            (acc, mk) => acc + (syncedStatsByMemberMonth.get(`${member.id}__${mk}`)?.marriageDays || 0),
+            0
+          );
+          extra = matDays > 0 ? `${matDays} d MAT` : '';
         }
         lines.push([`"${c.label}"`, '', ...vals, formatNum(sum), `"${extra}"`, rIdx === 0 ? apDateText : ''].join(';'));
       });
@@ -835,7 +1019,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             {team.name} · Registro anual de horas {year}
           </h2>
           <p className="text-xs text-slate-500">
-            Sincronización automática desde el cuadrante: H.Extra (×1,75), Disfrutados (permiso P y recuperaciones parciales), Vacaciones (V: 30 jefe / 50 fijo / 42 FD), AP (1 día aparte), Bajas (IT/BE/ENF), Formación (C), CC.OO. (LS) y Nocturnidad.
+            Sincronización automática desde el cuadrante: H.Extra (×1,75), Disfrutados (permiso P y recuperaciones parciales), Vacaciones (V: 30 jefe / 50 fijo / 42 FD), AP (1 día aparte), Bajas (IT), Formación (C), CC.OO. (LS), Otros (MAT: permiso de matrimonio, sin descontar H.E.) y Nocturnidad.
           </p>
         </div>
 
@@ -867,6 +1051,15 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={() => setShowHolidaysModal(true)}
+            className="px-3 py-1.5 font-medium border border-[#006356]/35 bg-[#edf3f1] text-[#004d43] rounded-lg hover:bg-[#dce8e4] cursor-pointer"
+            title="Ver o ajustar los festivos oficiales utilizados para descontar de vacaciones los festivos en IT"
+          >
+            Festivos {year} ({holidaysState.holidays.length})
+          </button>
 
           <button
             type="button"
@@ -1101,6 +1294,99 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         </div>
       )}
 
+      {itDiscrepancies.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-amber-950">
+              Diferencias en Bajas (IT) entre valores manuales de Contabilidad y el cuadrante ({year}):
+            </div>
+            {!readOnly && (
+              <button
+                type="button"
+                disabled={cleaningIt}
+                onClick={async () => {
+                  setCleaningIt(true);
+                  try {
+                    const byMember = new Map<string, string[]>();
+                    itDiscrepancies.forEach(d => {
+                      const arr = byMember.get(d.member.id) || [];
+                      arr.push(d.monthKey);
+                      byMember.set(d.member.id, arr);
+                    });
+                    for (const [mId, monthKeys] of byMember.entries()) {
+                      const member = members.find(x => x.id === mId);
+                      if (!member) continue;
+                      const ledger = getLedgerForMember(member);
+                      const nextMonths = { ...(ledger.months || {}) };
+                      let changed = false;
+                      monthKeys.forEach(mk => {
+                        if (nextMonths[mk] && nextMonths[mk].bajasHoras !== undefined) {
+                          const nextObj = { ...nextMonths[mk] };
+                          delete nextObj.bajasHoras;
+                          if (Object.keys(nextObj).length > 0) nextMonths[mk] = nextObj;
+                          else delete nextMonths[mk];
+                          changed = true;
+                        }
+                      });
+                      if (changed) {
+                        await onSaveLedger({ ...ledger, months: nextMonths });
+                      }
+                    }
+                  } finally {
+                    setCleaningIt(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {cleaningIt ? 'Ajustando...' : 'Ajustar Bajas (IT) al cuadrante'}
+              </button>
+            )}
+          </div>
+          <ul className="space-y-1 text-[11px] text-amber-900">
+            {itDiscrepancies.slice(0, 8).map(d => (
+              <li key={`it_${d.member.id}_${d.monthKey}`}>
+                <strong>{d.member.name}</strong> · {d.monthLabel} {year}: Manual{' '}
+                <strong>{formatNum(d.manualHours)} h</strong> vs Cuadrante IT{' '}
+                <strong>{formatNum(d.syncedHours)} h</strong> ({d.syncedDays} d IT)
+              </li>
+            ))}
+            {itDiscrepancies.length > 8 && (
+              <li>...y {itDiscrepancies.length - 8} diferencia(s) más.</li>
+            )}
+          </ul>
+        </div>
+      )}
+
+      {itHolidaySummaryList.length > 0 && (
+        <div className="bg-[#edf3f1] border border-[#006356]/30 rounded-xl px-4 py-3 text-xs space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-[#004d43]">
+              Recálculo automático de vacaciones por festivos en baja IT ({year}):
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowHolidaysModal(true)}
+              className="text-[11px] font-semibold text-[#006356] underline hover:text-[#004d43] cursor-pointer"
+            >
+              Revisar festivos ({holidaysState.holidays.length})
+            </button>
+          </div>
+          <ul className="space-y-0.5 text-[11px] text-slate-700">
+            {itHolidaySummaryList.map(item => (
+              <li key={`ithol_${item.member.id}`}>
+                <strong>{item.member.name}</strong>:{' '}
+                <strong className="text-rose-700">−{item.holidays.length} d</strong> por{' '}
+                {item.holidays
+                  .map(h => `${h.date.slice(8, 10)}/${h.date.slice(5, 7)} (${h.name})`)
+                  .join(', ')}{' '}
+                · Bolsa base {formatNum(item.base)} →{' '}
+                <strong className="text-[#004d43]">{formatNum(item.adjusted)} d</strong>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white border border-[#d8e1de] rounded-xl p-3.5">
           <div className="text-[11px] font-medium text-slate-500">H.Extras ({year}) · Factor 1 = 1,75</div>
@@ -1172,7 +1458,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             const vacCarryover = Number.isFinite(parsedCarryDraft)
               ? Math.max(-365, Math.min(365, round2(parsedCarryDraft)))
               : storedCarry;
-            const effectiveVacAllowance = round2(vacAllowance + vacCarryover);
+            const memberItHolidays = itHolidaysByMember.get(member.id) || [];
+            const itHolidayDeduction = memberItHolidays.length;
+            const effectiveVacAllowance = round2(vacAllowance + vacCarryover - itHolidayDeduction);
             const vacEnjoyedSum = MONTH_KEYS.reduce(
               (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'vacaciones').value,
               0
@@ -1295,7 +1583,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                           </td>
                           <td className="px-2 py-1.5 bg-[#7c9c96]/85 border-r border-[#65847e]" />
                           {MONTH_KEYS.map(mKey => {
-                            const { value, isSynced } = getEffectiveCellNumber(
+                            const { value, isSynced, isManual } = getEffectiveCellNumber(
                               ledger,
                               member.id,
                               mKey,
@@ -1312,6 +1600,14 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                             const hasVacPlanForMember = concept.isVacRow && planVacDatesByMemberMonth.membersWithPlan.has(member.id);
                             const isVacMismatch =
                               concept.isVacRow && hasVacPlanForMember && value !== vacPlanDates.length;
+                            const itSchedDates = concept.isItRow ? syncedItDatesByMemberMonth.get(vacKey) || [] : [];
+                            const itStats = concept.isItRow ? syncedStatsByMemberMonth.get(vacKey) : undefined;
+                            const itSyncedHours = itStats ? round2(itStats.sickHours) : 0;
+                            const isItMismatch =
+                              concept.isItRow && !isSynced && round2(value) !== itSyncedHours;
+                            const matSchedDates = concept.isOtrosRow ? syncedMatDatesByMemberMonth.get(vacKey) || [] : [];
+                            const matStats = concept.isOtrosRow ? syncedStatsByMemberMonth.get(vacKey) : undefined;
+                            const matSyncedHours = matStats ? round2(matStats.marriageHours) : 0;
                             const monthNoteText = (ledger.months?.[mKey]?.note || '').trim();
                             const extraStats = concept.isExtraRow ? syncedStatsByMemberMonth.get(vacKey) : undefined;
                             const extraCuadranteNotes = extraStats
@@ -1327,11 +1623,11 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                 key={mKey}
                                 onClick={() => {
                                   if (concept.isExtraRow) {
-                                    if (readOnly && !hasExtraComment && value === 0) return;
+                                    if (readOnly && !hasExtraComment && value === 0 && !isManual) return;
                                     setEditingExtraModal({
                                       member,
                                       monthKey: mKey,
-                                      value: !isSynced && value > 0 ? String(value) : isSynced ? '' : '',
+                                      value: isManual ? String(value) : '',
                                       note: ledger.months?.[mKey]?.note || '',
                                       syncedHours: extraStats ? round2(extraStats.extraHours) : 0,
                                       cuadranteNotes: extraCuadranteNotes,
@@ -1344,7 +1640,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                       memberId: member.id,
                                       monthKey: mKey,
                                       concept: concept.key,
-                                      value: value > 0 ? String(value) : '',
+                                      value: isManual || value > 0 ? String(value) : '',
                                     });
                                   }
                                 }}
@@ -1369,7 +1665,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                     : concept.isExtraRow
                                     ? (() => {
                                         const parts: string[] = [];
-                                        if (value > 0) {
+                                        if (isManual || value > 0) {
                                           parts.push(
                                             `${formatNum(value)} h × 1,75 = ${formatNum(round2(value * OVERTIME_COMPENSATION_FACTOR))} h${
                                               isSynced ? ' (cuadrante)' : ' (manual)'
@@ -1380,40 +1676,70 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                         if (extraCuadranteNotes.length > 0) {
                                           parts.push(`Cuadrante: ${extraCuadranteNotes.join('; ')}`);
                                         }
-                                        if (!readOnly) parts.push('Clic para editar horas y motivo');
+                                        if (!readOnly) parts.push('Clic para editar horas (o 0 / vacío para auto) y motivo');
                                         return parts.join(' · ') || 'Horas extra (clic para añadir horas y motivo)';
                                       })()
                                     : readOnly
                                     ? ''
                                     : concept.isNightRow && isSynced
-                                    ? 'Calculado desde el cuadrante (clic para ajustar manualmente)'
+                                    ? 'Calculado desde el cuadrante (clic para editar manualmente o poner 0; deja vacío para volver a auto)'
                                     : concept.key === 'disfrutados'
                                     ? (() => {
                                         const st = syncedStatsByMemberMonth.get(`${member.id}__${mKey}`);
                                         const parts: string[] = [];
-                                        if (!isSynced && value > 0) parts.push(`Valor manual: ${formatNum(value)} h (borra para volver a automático)`);
+                                        if (isManual) parts.push(`Valor manual: ${formatNum(value)} h (deja vacío para volver a automático)`);
                                         if (st && st.pDays > 0) parts.push(`${st.pDays} día(s) P completo`);
                                         if (st && st.partialCompHours > 0) parts.push(`${formatNum(st.partialCompHours)} h parciales P`);
-                                        if (st && st.pHours > 0) parts.push(`Cuadrante: ${formatNum(st.pHours)} h descontadas del saldo`);
+                                        if (st && st.pHours > 0) parts.push(`Cuadrante: ${formatNum(st.pHours)} h`);
                                         return parts.length > 0
-                                          ? `${parts.join(' · ')} (clic para editar)`
+                                          ? `${parts.join(' · ')} (clic para editar o poner 0; vacío = auto)`
                                           : 'Horas disfrutadas por compensación de H.E. (clic para editar)';
                                       })()
-                                    : concept.key === 'bajasHoras' && isSynced
-                                    ? 'Calculado desde días IT/BE/ENF del cuadrante (clic para ajustar o borrar para volver a automático)'
+                                    : concept.isItRow
+                                    ? (() => {
+                                        const parts: string[] = [];
+                                        if (isManual) {
+                                          parts.push(`Valor manual: ${formatNum(value)} h (deja vacío para volver a IT del cuadrante)`);
+                                        }
+                                        if (itSchedDates.length > 0) {
+                                          const daysTxt = itSchedDates.map(iso => Number(iso.slice(8, 10))).join(', ');
+                                          parts.push(`Cuadrante IT (${itSchedDates.length} d = ${formatNum(itSyncedHours)} h): días ${daysTxt}`);
+                                        } else if (parts.length === 0) {
+                                          parts.push('Horas de baja médica (IT) según el cuadrante — excluye BE (clic para editar)');
+                                        }
+                                        return parts.join(' · ');
+                                      })()
                                     : concept.key === 'formacion' && isSynced
-                                    ? 'Calculado desde días de curso (C) del cuadrante (clic para ajustar o borrar para volver a automático)'
+                                    ? 'Calculado desde días de curso (C) del cuadrante (clic para ajustar o poner 0; vacío = auto)'
                                     : concept.key === 'ccooHoras' && isSynced
-                                    ? 'Calculado desde días de Liberado Sindical (LS) del cuadrante (clic para ajustar o borrar para volver a automático)'
+                                    ? 'Calculado desde días de Liberado Sindical (LS) del cuadrante (clic para ajustar o poner 0; vacío = auto)'
+                                    : concept.isOtrosRow
+                                    ? (() => {
+                                        const parts: string[] = [];
+                                        if (isManual) {
+                                          parts.push(`Valor manual: ${formatNum(value)} h (deja vacío para volver a automático)`);
+                                        }
+                                        if (matSchedDates.length > 0) {
+                                          const daysTxt = matSchedDates.map(iso => Number(iso.slice(8, 10))).join(', ');
+                                          parts.push(`Permiso de matrimonio MAT (${matSchedDates.length} d = ${formatNum(matSyncedHours)} h): días ${daysTxt} — no descuenta de H.E. ni vacaciones`);
+                                        } else if (parts.length === 0) {
+                                          parts.push('Otros permisos retribuidos (ej. MAT: permiso de matrimonio, sin descontar H.E.) · clic para editar');
+                                        }
+                                        return parts.join(' · ');
+                                      })()
                                     : concept.isApRow && isSynced
-                                    ? 'Día(s) de asuntos propios (AP) según el cuadrante — no incluye P (permiso retribuido por comp. H.E.) ni vacaciones'
-                                    : 'Clic para editar'
+                                    ? 'Día(s) de asuntos propios (AP) según el cuadrante — no incluye P (comp. H.E.) ni vacaciones (clic para ajustar o poner 0; vacío = auto)'
+                                    : isManual
+                                    ? `Valor manual: ${formatNum(value)} (deja vacío para volver a automático)`
+                                    : 'Clic para editar (número o 0; deja vacío para automático)'
                                 }
                                 className={`relative px-1 py-1 text-center font-mono-tabular border-r border-slate-200 ${
                                   readOnly && !(concept.isExtraRow && hasExtraComment) ? '' : 'cursor-pointer hover:bg-[#edf3f1]'
                                 } ${
-                                  isVacMismatch
+                                  isVacMismatch || isItMismatch
                                     ? 'bg-amber-100/80 text-amber-950 ring-1 ring-inset ring-amber-400'
+                                    : concept.isOtrosRow && isSynced
+                                    ? 'bg-amber-50 text-amber-900'
                                     : concept.isExtraRow && isSynced
                                     ? 'bg-[#fef9e7] text-[#7c5800]'
                                     : (concept.isApRow || concept.key === 'disfrutados') && isSynced
@@ -1423,17 +1749,24 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                     : ''
                                 }`}
                               >
-                                {hasExtraComment && (
+                                {hasExtraComment ? (
                                   <span
                                     className="absolute top-0 right-0 w-0 h-0 border-t-[6px] border-t-[#c59316] border-l-[6px] border-l-transparent"
                                     aria-hidden="true"
                                   />
-                                )}
+                                ) : isManual && !isVacMismatch && !isItMismatch ? (
+                                  <span
+                                    className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#006356]/60"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
                                 {isEditing ? (
                                   <input
                                     type="text"
+                                    inputMode="decimal"
                                     autoFocus
                                     value={editingCell.value}
+                                    onFocus={e => e.target.select()}
                                     onChange={e =>
                                       setEditingCell(prev =>
                                         prev ? { ...prev, value: e.target.value } : prev
@@ -1449,10 +1782,13 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                         setEditingCell(null);
                                       }
                                     }}
+                                    placeholder={isSynced ? String(value) : ''}
                                     className="w-11 text-center rounded border border-[#006356] bg-white px-0.5 py-0.5 text-xs font-mono-tabular"
                                   />
                                 ) : value > 0 ? (
                                   <span className="font-semibold">{formatNum(value)}</span>
+                                ) : isManual ? (
+                                  <span className="font-semibold text-amber-800">0</span>
                                 ) : (
                                   <span className="text-slate-200">·</span>
                                 )}
@@ -1562,14 +1898,36 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                     />
                                   )}
                                 </div>
-                                {vacCarryover !== 0 && (
+                                {(vacCarryover !== 0 || itHolidayDeduction > 0) && (
                                   <span
-                                    className={`text-[9.5px] font-semibold mt-0.5 ${
-                                      vacCarryover > 0 ? 'text-emerald-700' : 'text-rose-700'
+                                    className={`text-[9.5px] font-semibold mt-0.5 text-center ${
+                                      itHolidayDeduction > 0 || vacCarryover < 0
+                                        ? 'text-rose-700'
+                                        : 'text-emerald-700'
                                     }`}
-                                    title={`Bolsa efectiva ${formatNum(effectiveVacAllowance)} = ${formatNum(vacAllowance)} ${vacCarryover > 0 ? '+' : '−'} ${formatNum(Math.abs(vacCarryover))} de ${year - 1}`}
+                                    title={[
+                                      `Bolsa efectiva ${formatNum(effectiveVacAllowance)} = ${formatNum(vacAllowance)}`,
+                                      vacCarryover !== 0
+                                        ? `${vacCarryover > 0 ? '+' : '−'} ${formatNum(Math.abs(vacCarryover))} ant.`
+                                        : '',
+                                      itHolidayDeduction > 0
+                                        ? `− ${itHolidayDeduction} fest. en IT (${memberItHolidays
+                                            .map(h => `${h.date.slice(8, 10)}/${h.date.slice(5, 7)} ${h.name}`)
+                                            .join(', ')})`
+                                        : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' ')}
                                   >
-                                    {vacCarryover > 0 ? `+${formatNum(vacCarryover)}` : formatNum(vacCarryover)} ant. (={formatNum(effectiveVacAllowance)})
+                                    {[
+                                      vacCarryover !== 0
+                                        ? `${vacCarryover > 0 ? '+' : ''}${formatNum(vacCarryover)} ant.`
+                                        : '',
+                                      itHolidayDeduction > 0 ? `−${itHolidayDeduction} fest.IT` : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}{' '}
+                                    (={formatNum(effectiveVacAllowance)})
                                   </span>
                                 )}
                               </div>
@@ -1582,6 +1940,40 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                               >
                                 {formatNum(round2(DEFAULT_AP_DAYS - rowSum))} / {DEFAULT_AP_DAYS}
                               </span>
+                            ) : concept.isItRow ? (
+                              (() => {
+                                const itDaysSum = MONTH_KEYS.reduce(
+                                  (acc, mk) => acc + (syncedStatsByMemberMonth.get(`${member.id}__${mk}`)?.sickDays || 0),
+                                  0
+                                );
+                                return itDaysSum > 0 ? (
+                                  <span
+                                    className="font-semibold text-[#004d43]"
+                                    title={`Total de días con turno IT en el cuadrante de ${year}`}
+                                  >
+                                    {itDaysSum} d IT
+                                  </span>
+                                ) : (
+                                  ''
+                                );
+                              })()
+                            ) : concept.isOtrosRow ? (
+                              (() => {
+                                const matDaysSum = MONTH_KEYS.reduce(
+                                  (acc, mk) => acc + (syncedStatsByMemberMonth.get(`${member.id}__${mk}`)?.marriageDays || 0),
+                                  0
+                                );
+                                return matDaysSum > 0 ? (
+                                  <span
+                                    className="font-semibold text-amber-800"
+                                    title={`Total de días con permiso de matrimonio (MAT) en el cuadrante de ${year} — no descuenta de H.E.`}
+                                  >
+                                    {matDaysSum} d MAT
+                                  </span>
+                                ) : (
+                                  ''
+                                );
+                              })()
                             ) : (
                               ''
                             )}
@@ -1800,6 +2192,16 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                   )}
                   <span className="text-[11px] text-slate-600 whitespace-nowrap">
                     Bolsa {year}: <strong className="font-mono-tabular">{formatNum(effectiveVacAllowance)} d</strong>
+                    {itHolidayDeduction > 0 && (
+                      <span
+                        className="ml-1 text-[10px] font-semibold text-rose-700"
+                        title={`Festivos en baja IT: ${memberItHolidays
+                          .map(h => `${h.date.slice(8, 10)}/${h.date.slice(5, 7)} ${h.name}`)
+                          .join(', ')}`}
+                      >
+                        (−{itHolidayDeduction} fest. IT)
+                      </span>
+                    )}
                     {' · '}
                     {vacRemaining < 0 ? (
                       <strong className="text-rose-700 font-mono-tabular">
@@ -1917,11 +2319,15 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                     </button>
                   )}
                 </div>
-                {editingExtraModal.syncedHours > 0 && (
                   <p className="text-[10.5px] text-slate-500">
-                    Suma automática desde el cuadrante: <strong>{formatNum(editingExtraModal.syncedHours)} h</strong>. Déjalo vacío para mantener el cálculo automático.
+                    {editingExtraModal.syncedHours > 0 ? (
+                      <>
+                        Suma automática desde el cuadrante: <strong>{formatNum(editingExtraModal.syncedHours)} h</strong>. Escribe otro número (o <strong>0</strong>) para corregirlo manualmente, o déjalo vacío para volver al cálculo automático.
+                      </>
+                    ) : (
+                      <>Escribe las horas extras del mes (o <strong>0</strong>) y el motivo.</>
+                    )}
                   </p>
-                )}
               </div>
 
               <div className="space-y-1">
@@ -2036,6 +2442,150 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                   Guardar nota
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showHolidaysModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setShowHolidaysModal(false)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl shadow-xl w-full max-w-lg p-5 space-y-3 text-xs"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Festivos oficiales {year} · Estepona (Málaga)
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Cada festivo de esta lista en el que un trabajador esté de baja <strong>IT</strong> se descuenta automáticamente de su bolsa anual de vacaciones.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHolidaysModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-base leading-none px-1 cursor-pointer"
+                aria-label="Cerrar"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+              {holidaysState.holidays.length === 0 ? (
+                <div className="p-4 text-center text-slate-400">
+                  No hay festivos configurados para {year}.
+                </div>
+              ) : (
+                holidaysState.holidays.map(h => (
+                  <div key={h.date} className="px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono-tabular font-bold text-[#006356] bg-[#edf3f1] px-2 py-0.5 rounded shrink-0">
+                        {h.date.slice(8, 10)}/{h.date.slice(5, 7)}
+                      </span>
+                      <span className="text-slate-800 truncate">{h.name}</span>
+                    </div>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = holidaysState.holidays.filter(x => x.date !== h.date);
+                          saveHolidaysForTeamYear(team.id, year, next);
+                          setHolidaysState({ holidays: next, isCustom: true });
+                        }}
+                        className="text-[11px] text-rose-600 hover:text-rose-800 font-semibold px-1.5 py-0.5 cursor-pointer shrink-0"
+                      >
+                        Quitar
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {!readOnly && (
+              <div className="flex flex-wrap items-end gap-2 pt-1">
+                <div className="flex flex-col gap-0.5">
+                  <label className="text-[10px] font-semibold text-slate-600" htmlFor="new-hol-date">
+                    Fecha
+                  </label>
+                  <input
+                    id="new-hol-date"
+                    type="date"
+                    min={`${year}-01-01`}
+                    max={`${year}-12-31`}
+                    value={newHolidayDate}
+                    onChange={e => setNewHolidayDate(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-2 py-1 text-xs font-mono-tabular"
+                  />
+                </div>
+                <div className="flex-1 min-w-[140px] flex flex-col gap-0.5">
+                  <label className="text-[10px] font-semibold text-slate-600" htmlFor="new-hol-name">
+                    Nombre del festivo
+                  </label>
+                  <input
+                    id="new-hol-name"
+                    type="text"
+                    maxLength={80}
+                    value={newHolidayName}
+                    onChange={e => setNewHolidayName(e.target.value)}
+                    placeholder="Ej. Festivo local"
+                    className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={!newHolidayDate || Number(newHolidayDate.slice(0, 4)) !== year}
+                  onClick={() => {
+                    if (!newHolidayDate || Number(newHolidayDate.slice(0, 4)) !== year) return;
+                    const merged = [
+                      ...holidaysState.holidays.filter(h => h.date !== newHolidayDate),
+                      {
+                        date: newHolidayDate,
+                        name: newHolidayName.trim() || 'Festivo',
+                        local: true,
+                      },
+                    ].sort((a, b) => a.date.localeCompare(b.date));
+                    saveHolidaysForTeamYear(team.id, year, merged);
+                    setHolidaysState({ holidays: merged, isCustom: true });
+                    setNewHolidayDate('');
+                    setNewHolidayName('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white font-semibold disabled:opacity-40 cursor-pointer"
+                >
+                  Añadir
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              {!readOnly && holidaysState.isCustom ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const restored = resetHolidaysForTeamYear(team.id, year);
+                    setHolidaysState({ holidays: restored, isCustom: false });
+                  }}
+                  className="text-[11px] font-semibold text-[#006356] hover:underline cursor-pointer"
+                >
+                  Restaurar oficiales Estepona ({year})
+                </button>
+              ) : (
+                <span className="text-[10.5px] text-slate-400">
+                  Calendario oficial Estepona / Andalucía (BOJA)
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowHolidaysModal(false)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Cerrar
+              </button>
             </div>
           </div>
         </div>

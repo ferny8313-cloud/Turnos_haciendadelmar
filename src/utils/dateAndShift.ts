@@ -33,6 +33,7 @@ export const NON_WORK_SHIFT_IDS = new Set([
   'estado_sfd',
   'estado_ert',
   'estado_ai',
+  'estado_matrimonio',
 ]);
 
 export const DEFAULT_ABSENCE_SHIFTS: ShiftType[] = [
@@ -41,7 +42,8 @@ export const DEFAULT_ABSENCE_SHIFTS: ShiftType[] = [
   { id: 'estado_enfermo', name: 'Enfermo', code: 'ENF', startTime: '00:00', endTime: '00:00', color: '#D1D5DB', minStaff: 0, maxStaff: 50, sortOrder: 6, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_asuntos', name: 'Permiso retribuido (comp. H.E.)', code: 'P', startTime: '00:00', endTime: '00:00', color: '#DC2626', minStaff: 0, maxStaff: 50, sortOrder: 7, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_ap', name: 'Asuntos propios', code: 'AP', startTime: '00:00', endTime: '00:00', color: '#DB2777', minStaff: 0, maxStaff: 50, sortOrder: 8, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
-  { id: 'estado_festivo', name: 'Día festivo', code: 'F', startTime: '00:00', endTime: '00:00', color: '#CFFAFE', minStaff: 0, maxStaff: 50, sortOrder: 9, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_matrimonio', name: 'Permiso de matrimonio', code: 'MAT', startTime: '00:00', endTime: '00:00', color: '#D97706', minStaff: 0, maxStaff: 50, sortOrder: 9, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_festivo', name: 'Día festivo', code: 'F', startTime: '00:00', endTime: '00:00', color: '#CFFAFE', minStaff: 0, maxStaff: 50, sortOrder: 10, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
 ];
 
 export const DEFAULT_SHIFTS: ShiftType[] = [
@@ -87,6 +89,7 @@ export const SSTT_ABSENCE_SHIFTS: ShiftType[] = [
   { id: 'estado_ert', name: 'ERTE', code: 'ERT', startTime: '00:00', endTime: '00:00', color: '#D1D5DB', minStaff: 0, maxStaff: 50, sortOrder: 24, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_ai', name: 'Ausencia injustificada', code: 'AI', startTime: '00:00', endTime: '00:00', color: '#450A0A', minStaff: 0, maxStaff: 50, sortOrder: 25, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
   { id: 'estado_ap', name: 'Asuntos propios', code: 'AP', startTime: '00:00', endTime: '00:00', color: '#DB2777', minStaff: 0, maxStaff: 50, sortOrder: 26, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
+  { id: 'estado_matrimonio', name: 'Permiso de matrimonio', code: 'MAT', startTime: '00:00', endTime: '00:00', color: '#D97706', minStaff: 0, maxStaff: 50, sortOrder: 27, active: true, hasNightHours: false, nightStartTime: '00:00', nightEndTime: '00:00', nightHours: 0 },
 ];
 
 export const SSTT_SHIFTS: ShiftType[] = [...SSTT_WORK_SHIFTS, ...SSTT_ABSENCE_SHIFTS];
@@ -587,6 +590,17 @@ export function getShiftVisualStyle(shift?: ShiftType | null): ShiftVisualStyle 
     return buildShiftStyle('#FCE7F3', '#9D174D', '#BE185D', '#DB2777');
   }
 
+  // Permiso de matrimonio (MAT, permiso legal retribuido — no descuenta H.E.) -> dorado suave
+  if (
+    id === 'estado_matrimonio' ||
+    code === 'MAT' ||
+    code === 'PMAT' ||
+    nameNorm.includes('matrimonio') ||
+    nameNorm.includes('boda')
+  ) {
+    return buildShiftStyle('#FEF3C7', '#92400E', '#B45309', '#D97706');
+  }
+
   // Permisos retribuidos (P, por compensación de horas extras) -> fondo rojo
   if (
     id === 'estado_asuntos' ||
@@ -918,10 +932,30 @@ export function isApShift(shift?: Pick<ShiftType, 'id' | 'code' | 'name'> | null
 }
 
 /**
- * Matches ONLY "Permiso retribuido" (P — compensación de horas extras), separate from AP.
+ * Matches ONLY "Permiso de matrimonio" (MAT — legal paid leave, does NOT deduct H.E. or vacation).
+ */
+export function isMarriageLeaveShift(shift?: Pick<ShiftType, 'id' | 'code' | 'name'> | null): boolean {
+  if (!shift) return false;
+  const id = String(shift.id || '');
+  const code = normalizeCodeKey(shift.code);
+  const nameNorm = String(shift.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return (
+    id === 'estado_matrimonio' ||
+    code === 'MAT' ||
+    code === 'PMAT' ||
+    nameNorm.includes('matrimonio') ||
+    nameNorm.includes('boda')
+  );
+}
+
+/**
+ * Matches ONLY "Permiso retribuido" (P — compensación de horas extras), separate from AP and MAT.
  */
 export function isPermisoRetribuidoShift(shift?: Pick<ShiftType, 'id' | 'code' | 'name'> | null): boolean {
-  if (!shift || isApShift(shift)) return false;
+  if (!shift || isApShift(shift) || isMarriageLeaveShift(shift)) return false;
   const id = String(shift.id || '');
   const code = normalizeCodeKey(shift.code);
   const nameNorm = String(shift.name || '')
@@ -929,6 +963,28 @@ export function isPermisoRetribuidoShift(shift?: Pick<ShiftType, 'id' | 'code' |
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
   return id === 'estado_asuntos' || code === 'P' || nameNorm.includes('permiso');
+}
+
+/**
+ * Matches sick-leave shifts corresponding to IT (Incapacidad Temporal / Baja médica).
+ * Strictly excludes BE (Baja empresa).
+ */
+export function isItShift(shift?: Pick<ShiftType, 'id' | 'code' | 'name'> | null): boolean {
+  if (!shift) return false;
+  const id = String(shift.id || '');
+  const code = normalizeCodeKey(shift.code);
+  const nameNorm = String(shift.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (id === 'estado_be' || code === 'BE' || nameNorm.includes('baja empresa')) return false;
+  return (
+    id === 'estado_enfermo' ||
+    code === 'IT' ||
+    code === 'ENF' ||
+    nameNorm.includes('baja medica') ||
+    nameNorm.includes('incapacidad temporal')
+  );
 }
 
 export function isPiscinaShift(shift?: ShiftType | null): boolean {

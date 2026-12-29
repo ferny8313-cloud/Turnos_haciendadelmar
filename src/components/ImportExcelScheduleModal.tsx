@@ -14,6 +14,7 @@ export interface ExcelScheduleImportPayload {
   year: number;
   month0: number;
   fileName: string;
+  label?: string;
   mode: 'replace_days' | 'merge';
   datesIncluded: string[];
   rows: Array<{
@@ -22,6 +23,17 @@ export interface ExcelScheduleImportPayload {
     memberId: string | null;
     entries: Array<{ iso: string; shiftTypeId: string }>;
   }>;
+}
+
+const ALL_SHEETS_VALUE = '__ALL_SHEETS__';
+
+function normalizeMemberMergeKey(name: string): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 interface ImportExcelScheduleModalProps {
@@ -49,11 +61,16 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
   const [targetYear, setTargetYear] = useState(defaultYear);
   const [targetMonth0, setTargetMonth0] = useState(defaultMonth0);
   const [parsed, setParsed] = useState<ParsedScheduleSheetResult | null>(null);
+  const [loadedSheetsMeta, setLoadedSheetsMeta] = useState<
+    Array<{ sheetName: string; label: string; days: number; rows: number }>
+  >([]);
   const [memberMapping, setMemberMapping] = useState<Record<string, string>>({}); // rowKey -> memberId | '__CREATE__' | '__SKIP__'
   const [codeMapping, setCodeMapping] = useState<Record<string, string>>({}); // rawCode -> shiftTypeId | '__SKIP__'
   const [importMode, setImportMode] = useState<'replace_days' | 'merge'>('replace_days');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+
+  const isAllSheets = selectedSheet === ALL_SHEETS_VALUE;
 
   const activeShifts = useMemo(
     () => shiftTypes.filter(s => s.active).sort((a, b) => a.sortOrder - b.sortOrder),
@@ -71,6 +88,124 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
     overrideYear?: number,
     overrideMonth0?: number
   ) => {
+    setErrorMsg(null);
+    if (sheetName === ALL_SHEETS_VALUE) {
+      const mergedDayMap = new Map<string, ParsedScheduleSheetResult['dayColumns'][number]>();
+      const mergedCodeSet = new Set<string>();
+      const mergedCodeToShiftId: Record<string, string> = {};
+      const mergedRowsMap = new Map<string, ParsedScheduleSheetResult['rows'][number]>();
+      const sheetMetaList: Array<{ sheetName: string; label: string; days: number; rows: number }> = [];
+      const skippedSheets: string[] = [];
+      const warnings: string[] = [];
+      let firstYear: number | undefined;
+      let firstMonth0: number | undefined;
+      const rankConf = (c: 'exact' | 'fuzzy' | 'none') => (c === 'exact' ? 2 : c === 'fuzzy' ? 1 : 0);
+
+      wb.sheetNames.forEach(sName => {
+        try {
+          const sRes = parseScheduleSheet({
+            workbook: wb.workbook,
+            sheetName: sName,
+            fallbackYear: overrideYear ?? defaultYear,
+            fallbackMonth0: defaultMonth0,
+            members,
+            shiftTypes,
+            overrideYear,
+          });
+          if (sRes.rows.length === 0 || sRes.dayColumns.length === 0) {
+            skippedSheets.push(sName);
+            return;
+          }
+          if (firstYear === undefined) firstYear = sRes.detectedYear;
+          if (firstMonth0 === undefined) firstMonth0 = sRes.detectedMonth0;
+          sheetMetaList.push({
+            sheetName: sName,
+            label: `${FULL_MONTHS[sRes.detectedMonth0]} ${sRes.detectedYear}`,
+            days: sRes.dayColumns.length,
+            rows: sRes.rows.length,
+          });
+          sRes.dayColumns.forEach(dc => {
+            mergedDayMap.set(dc.iso, dc);
+          });
+          sRes.uniqueCodes.forEach(code => {
+            mergedCodeSet.add(code);
+            if (!mergedCodeToShiftId[code] && sRes.codeToShiftId[code]) {
+              mergedCodeToShiftId[code] = sRes.codeToShiftId[code];
+            }
+          });
+          sRes.rows.forEach(r => {
+            const mergeKey = r.matchedMemberId
+              ? `id::${r.matchedMemberId}`
+              : `name::${normalizeMemberMergeKey(r.rawName)}`;
+            const existing = mergedRowsMap.get(mergeKey);
+            if (!existing) {
+              mergedRowsMap.set(mergeKey, {
+                ...r,
+                rowKey: `all_${mergeKey}`,
+                cellsByIso: { ...r.cellsByIso },
+              });
+            } else {
+              Object.assign(existing.cellsByIso, r.cellsByIso);
+              existing.nonEmptyCount = Object.keys(existing.cellsByIso).length;
+              if (rankConf(r.confidence) > rankConf(existing.confidence) && r.matchedMemberId) {
+                existing.matchedMemberId = r.matchedMemberId;
+                existing.confidence = r.confidence;
+              }
+            }
+          });
+        } catch {
+          skippedSheets.push(sName);
+        }
+      });
+
+      const mergedDays = Array.from(mergedDayMap.values()).sort((a, b) => a.iso.localeCompare(b.iso));
+      const mergedRows = Array.from(mergedRowsMap.values());
+      const mergedCodes = Array.from(mergedCodeSet).sort();
+
+      if (sheetMetaList.length > 0) {
+        warnings.push(
+          `Se han combinado ${sheetMetaList.length} hoja(s): ${sheetMetaList
+            .map(m => `${m.sheetName} (${m.label})`)
+            .join(', ')}.`
+        );
+      }
+      if (skippedSheets.length > 0) {
+        warnings.push(`Omitidas sin cuadrante válido: ${skippedSheets.join(', ')}.`);
+      }
+
+      const combinedRes: ParsedScheduleSheetResult = {
+        sheetName: ALL_SHEETS_VALUE,
+        detectedYear: overrideYear ?? firstYear ?? defaultYear,
+        detectedMonth0: firstMonth0 ?? defaultMonth0,
+        detectedFromHeader: sheetMetaList.length > 0,
+        headerRowIndex: -1,
+        nameColIndex: -1,
+        dayColumns: mergedDays,
+        rows: mergedRows,
+        uniqueCodes: mergedCodes,
+        codeToShiftId: mergedCodeToShiftId,
+        warnings,
+      };
+
+      setLoadedSheetsMeta(sheetMetaList);
+      setParsed(combinedRes);
+      setTargetYear(combinedRes.detectedYear);
+      setTargetMonth0(combinedRes.detectedMonth0);
+
+      const nextMemberMap: Record<string, string> = {};
+      combinedRes.rows.forEach(r => {
+        nextMemberMap[r.rowKey] = r.matchedMemberId || '__CREATE__';
+      });
+      setMemberMapping(nextMemberMap);
+
+      const nextCodeMap: Record<string, string> = {};
+      combinedRes.uniqueCodes.forEach(code => {
+        nextCodeMap[code] = combinedRes.codeToShiftId[code] || '__SKIP__';
+      });
+      setCodeMapping(nextCodeMap);
+      return;
+    }
+
     const res = parseScheduleSheet({
       workbook: wb.workbook,
       sheetName,
@@ -81,6 +216,7 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
       overrideYear,
       overrideMonth0,
     });
+    setLoadedSheetsMeta([]);
     setParsed(res);
     setTargetYear(res.detectedYear);
     setTargetMonth0(res.detectedMonth0);
@@ -169,12 +305,22 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
         };
       });
 
+      const sortedDates = [...datesIncluded].sort();
+      const firstIso = sortedDates[0];
+      const payloadYear = firstIso ? Number(firstIso.slice(0, 4)) : targetYear;
+      const payloadMonth0 = firstIso ? Number(firstIso.slice(5, 7)) - 1 : targetMonth0;
+      const payloadLabel =
+        isAllSheets && loadedSheetsMeta.length > 0
+          ? `${loadedSheetsMeta.length} hojas (${loadedSheetsMeta[0].label}–${loadedSheetsMeta[loadedSheetsMeta.length - 1].label})`
+          : undefined;
+
       await onImport({
-        year: targetYear,
-        month0: targetMonth0,
+        year: payloadYear,
+        month0: payloadMonth0,
         fileName: loaded.fileName,
+        ...(payloadLabel ? { label: payloadLabel } : {}),
         mode: importMode,
-        datesIncluded,
+        datesIncluded: sortedDates,
         rows: rowsPayload,
       });
       onClose();
@@ -258,6 +404,24 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
 
           {loaded && parsed && (
             <div className="space-y-4">
+              {loaded.sheetNames.length > 1 && !isAllSheets && (
+                <div className="rounded-xl border border-[#006356]/30 bg-[#edf3f1] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[#004d43]">
+                    Este archivo tiene <strong>{loaded.sheetNames.length} hojas</strong>. Puedes importarlas todas de una vez.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSheet(ALL_SHEETS_VALUE);
+                      applyParse(loaded, ALL_SHEETS_VALUE);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white font-semibold cursor-pointer shrink-0"
+                  >
+                    Añadir todas las hojas ({loaded.sheetNames.length})
+                  </button>
+                </div>
+              )}
+
               <div className="grid sm:grid-cols-4 gap-2.5 border border-slate-200 rounded-xl p-3 bg-slate-50/70">
                 <label className="space-y-1">
                   <span className="text-[11px] font-medium text-slate-600">Hoja</span>
@@ -270,6 +434,11 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
                     }}
                     className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
                   >
+                    {loaded.sheetNames.length > 1 && (
+                      <option value={ALL_SHEETS_VALUE}>
+                        ★ Todas las hojas ({loaded.sheetNames.length})
+                      </option>
+                    )}
                     {loaded.sheetNames.map(s => (
                       <option key={s} value={s}>
                         {s}
@@ -280,25 +449,33 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
 
                 <label className="space-y-1">
                   <span className="text-[11px] font-medium text-slate-600">Mes</span>
-                  <select
-                    value={targetMonth0}
-                    onChange={e => {
-                      const m = Number(e.target.value);
-                      setTargetMonth0(m);
-                      applyParse(loaded, selectedSheet, targetYear, m);
-                    }}
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
-                  >
-                    {FULL_MONTHS.map((label, idx) => (
-                      <option key={label} value={idx}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
+                  {isAllSheets ? (
+                    <div className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-100 text-xs font-semibold text-slate-500 truncate">
+                      Auto ({loadedSheetsMeta.length} hojas)
+                    </div>
+                  ) : (
+                    <select
+                      value={targetMonth0}
+                      onChange={e => {
+                        const m = Number(e.target.value);
+                        setTargetMonth0(m);
+                        applyParse(loaded, selectedSheet, targetYear, m);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                    >
+                      {FULL_MONTHS.map((label, idx) => (
+                        <option key={label} value={idx}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </label>
 
                 <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-slate-600">Año</span>
+                  <span className="text-[11px] font-medium text-slate-600">
+                    {isAllSheets ? 'Año (todas)' : 'Año'}
+                  </span>
                   <input
                     type="number"
                     min={2020}
@@ -308,7 +485,12 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
                       const y = Number(e.target.value);
                       if (y >= 2020 && y <= 2100) {
                         setTargetYear(y);
-                        applyParse(loaded, selectedSheet, y, targetMonth0);
+                        applyParse(
+                          loaded,
+                          selectedSheet,
+                          y,
+                          isAllSheets ? undefined : targetMonth0
+                        );
                       }
                     }}
                     className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-semibold"
@@ -440,7 +622,9 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
         <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="text-[11px] text-slate-500">
             {parsed
-              ? `Se cargarán ${summary.entriesCount} turnos de ${summary.peopleCount} persona(s) en ${FULL_MONTHS[targetMonth0]} ${targetYear}.`
+              ? isAllSheets
+                ? `Se cargarán ${summary.entriesCount} turnos de ${summary.peopleCount} persona(s) repartidos en ${loadedSheetsMeta.length} hoja(s).`
+                : `Se cargarán ${summary.entriesCount} turnos de ${summary.peopleCount} persona(s) en ${FULL_MONTHS[targetMonth0]} ${targetYear}.`
               : 'Sube un archivo o descarga la plantilla para empezar.'}
           </div>
           <div className="flex items-center gap-2">

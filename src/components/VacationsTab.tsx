@@ -5,11 +5,13 @@ import {
   getShiftVisualStyle,
   isAbsenceShift,
   isApShift,
+  isItShift,
   MONTHS,
   normalizeCodeKey,
   resolveMemberVacationAllowance,
   sortTeamMembers,
 } from '../utils/dateAndShift';
+import { loadHolidaysForTeamYear } from '../utils/holidays';
 import {
   downloadCombinedVacationExcel,
   downloadVacationExcelTemplate,
@@ -821,7 +823,15 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
                     const sh = shiftMap.get(sId);
                     return isApShift({ id: sId, code: sh?.code || '', name: sh?.name || '' });
                   }).length;
-                  const allowance = resolveMemberVacationAllowance(member);
+                  const baseAllowance = resolveMemberVacationAllowance(member);
+                  const teamHolidays = loadHolidaysForTeamYear(team.id, year).holidays;
+                  const holidaySet = new Set(teamHolidays.map(h => h.date));
+                  const itHolidays = Object.entries(daysMap).filter(([iso, sId]) => {
+                    if (Number(iso.slice(0, 4)) !== year || !holidaySet.has(iso)) return false;
+                    const sh = shiftMap.get(sId);
+                    return isItShift({ id: sId, code: sh?.code || '', name: sh?.name || '' });
+                  });
+                  const allowance = Math.max(0, baseAllowance - itHolidays.length);
                   const isExpanded = expandedMemberId === member.id;
 
                   return (
@@ -836,6 +846,17 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
                             <span className="font-bold text-[#004d43]">{vacDaysCount}</span>
                             <span className="text-slate-400">/{allowance}</span>
                           </div>
+                          {itHolidays.length > 0 && (
+                            <div
+                              className="text-[9.5px] font-bold text-rose-700 leading-tight mt-0.5"
+                              title={`Descontados ${itHolidays.length} festivo(s) en baja IT (${itHolidays
+                                .map(([iso]) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`)
+                                .sort()
+                                .join(', ')}) de la bolsa base de ${baseAllowance} d`}
+                            >
+                              −{itHolidays.length} fest. IT
+                            </div>
+                          )}
                           {apDaysCount > 0 && (
                             <div
                               className="text-[9.5px] font-bold text-rose-700 leading-tight mt-0.5"

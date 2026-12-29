@@ -3039,7 +3039,7 @@ function TurnosProApp() {
       totalWrittenEntries += incomingList.length;
     }
 
-    const monthTitle = `${FULL_MONTHS[payload.month0]} ${payload.year}`;
+    const monthTitle = payload.label || `${FULL_MONTHS[payload.month0]} ${payload.year}`;
     await logScheduleChange(
       teamId,
       'plan',
