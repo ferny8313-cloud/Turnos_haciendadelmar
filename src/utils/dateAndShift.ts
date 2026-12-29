@@ -92,7 +92,7 @@ export const SSTT_ABSENCE_SHIFTS: ShiftType[] = [
 export const SSTT_SHIFTS: ShiftType[] = [...SSTT_WORK_SHIFTS, ...SSTT_ABSENCE_SHIFTS];
 
 export const SSTT_MEMBERS: Array<Omit<TeamMember, 'ownerId'>> = [
-  { id: 'sstt_1', name: 'Fernando Guzman', role: 'Responsable SSTT', employeeNumber: '96519', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_guardia'], preferredShiftIds: ['turno_manana'], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 0, active: true },
+  { id: 'sstt_1', name: 'Fernando Guzman', role: 'Responsable SSTT', employeeNumber: '96519', vacationAllowance: 30, allowedShiftIds: ['turno_manana', 'turno_guardia'], preferredShiftIds: ['turno_manana'], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 0, active: true },
   { id: 'sstt_2', name: 'Miguel Acevedo', role: 'Técnico/a SSTT', employeeNumber: '219864', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 1, active: true },
   { id: 'sstt_3', name: 'Juan Miguel Galán', role: 'Técnico/a SSTT', employeeNumber: '219860', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 2, active: true },
   { id: 'sstt_4', name: 'Cayetano Alarcón', role: 'Técnico/a SSTT', employeeNumber: '219861', vacationAllowance: 50, allowedShiftIds: ['turno_manana', 'turno_tarde', 'turno_guardia', 'turno_m81', 'turno_m82', 'turno_t81', 'turno_t82', 'turno_mt'], preferredShiftIds: [], unavailableDays: [], maxWeeklyShifts: 5, notes: '', sortOrder: 3, active: true },
@@ -729,13 +729,15 @@ export function vacationPlanIdFromYearMember(year: number, memberId: string): st
   return sanitizeId(`vac${year}_${memberId}`);
 }
 
+export const DEFAULT_JEFE_SSTT_VACATION_DAYS = 30;
 export const DEFAULT_FIJO_VACATION_DAYS = 50;
 export const DEFAULT_FD_VACATION_DAYS = 42;
 export const DEFAULT_AP_DAYS = 1;
 
-const LEGACY_VAC_ALLOWANCE_VALUES = new Set([51, 31, 30, 26]);
+const LEGACY_VAC_ALLOWANCE_VALUES = new Set([51, 31, 26]);
 
 export type MemberContractType =
+  | 'jefe_sstt'
   | 'fijo_discontinuo'
   | 'prejubilacion'
   | 'sustitucion_vacaciones'
@@ -756,6 +758,9 @@ export function getMemberContractType(
 
   if (txt.includes('discontinuo') || /\bfd\b/.test(txt) || /\bsfd\b/.test(txt)) {
     return 'fijo_discontinuo';
+  }
+  if (isLeaderMember(member)) {
+    return 'jefe_sstt';
   }
   if (txt.includes('prejubilac') || txt.includes('relevo')) {
     return 'prejubilacion';
@@ -779,6 +784,8 @@ export function getMemberContractLabel(
   member?: { name?: string | null; role?: string | null; notes?: string | null } | null
 ): string {
   switch (getMemberContractType(member)) {
+    case 'jefe_sstt':
+      return 'Jefe / Responsable SSTT';
     case 'fijo_discontinuo':
       return 'Fijo discontinuo';
     case 'prejubilacion':
@@ -833,14 +840,17 @@ export function isFijoDiscontinuoMember(
 export function getMemberContractVacationDays(
   member?: { name?: string | null; role?: string | null; notes?: string | null } | null
 ): number {
-  return isFijoDiscontinuoMember(member) ? DEFAULT_FD_VACATION_DAYS : DEFAULT_FIJO_VACATION_DAYS;
+  const ct = getMemberContractType(member);
+  if (ct === 'jefe_sstt') return DEFAULT_JEFE_SSTT_VACATION_DAYS;
+  if (ct === 'fijo_discontinuo') return DEFAULT_FD_VACATION_DAYS;
+  return DEFAULT_FIJO_VACATION_DAYS;
 }
 
 /**
  * Resolves a member's annual vacation allowance (excluding the separate 1 AP day).
- * Automatically maps legacy bundled/placeholder defaults (51, 31, 30, 26) — and 50 for
- * fijo discontinuo workers previously stored as fijo — to the contract allowance
- * (50 fijo / 42 fijo discontinuo) while respecting any other custom value.
+ * Automatically maps legacy bundled/placeholder defaults (51, 31, 26) — and 50 for
+ * Jefe SSTT (30) or fijo discontinuo (42) workers previously stored as fijo —
+ * to the contract allowance while respecting any other custom value.
  */
 export function resolveMemberVacationAllowance(
   member?: { name?: string | null; role?: string | null; notes?: string | null; vacationAllowance?: number } | null,
@@ -858,7 +868,8 @@ export function resolveMemberVacationAllowance(
     !Number.isFinite(raw) ||
     raw <= 0 ||
     LEGACY_VAC_ALLOWANCE_VALUES.has(raw) ||
-    (contractDefault === DEFAULT_FD_VACATION_DAYS && raw === DEFAULT_FIJO_VACATION_DAYS)
+    (contractDefault === DEFAULT_FD_VACATION_DAYS && raw === DEFAULT_FIJO_VACATION_DAYS) ||
+    (contractDefault === DEFAULT_JEFE_SSTT_VACATION_DAYS && raw === DEFAULT_FIJO_VACATION_DAYS)
   ) {
     return contractDefault;
   }

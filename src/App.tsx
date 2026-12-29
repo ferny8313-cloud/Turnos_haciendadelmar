@@ -126,6 +126,7 @@ import {
   isTardeShiftMissingNight,
   ledgerIdFromYearMember,
   MONTH_KEYS,
+  normalizeCodeKey,
   parseIsoDate,
   parseOverrides,
   resolveMemberShiftId,
@@ -2223,19 +2224,28 @@ function TurnosProApp() {
     await logScheduleChange(
       teamId,
       'edit',
-      `Ajustadas bolsas anuales a 50 vac. (fijos) / 42 vac. (fijos discontinuos) · AP aparte`,
+      `Ajustadas bolsas anuales a 30 vac. (jefe SSTT) / 50 vac. (fijos) / 42 vac. (fijos discontinuos) · AP aparte`,
       String(targetYear)
     );
   };
 
   const applyVacationDaysToExistingSchedules = async (
     teamId: string,
-    memberDays: Array<{ memberId: string; memberName: string; days: Record<string, string> }>
+    memberDays: Array<{
+      memberId: string;
+      memberName: string;
+      days: Record<string, string>;
+      previousDays?: Record<string, string>;
+    }>
   ) => {
     if (!user || isReadOnly) return;
     const byWeekStart = new Map<
       string,
       Array<{ dayIndex: number; memberId: string; memberName: string; shiftTypeId: string }>
+    >();
+    const removalsByWeekStart = new Map<
+      string,
+      Array<{ dayIndex: number; memberId: string; prevShiftTypeId: string }>
     >();
 
     memberDays.forEach(item => {
@@ -2252,19 +2262,43 @@ function TurnosProApp() {
           shiftTypeId,
         });
       });
+      if (item.previousDays) {
+        Object.entries(item.previousDays).forEach(([iso, prevShiftTypeId]) => {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || item.days[iso]) return;
+          const dt = parseIsoDate(iso);
+          const mon = getMondayIso(dt);
+          const dayIndex = (dt.getDay() + 6) % 7;
+          if (!removalsByWeekStart.has(mon)) removalsByWeekStart.set(mon, []);
+          removalsByWeekStart.get(mon)!.push({
+            dayIndex,
+            memberId: item.memberId,
+            prevShiftTypeId,
+          });
+        });
+      }
     });
 
-    if (byWeekStart.size === 0) return;
+    const weekStarts = Array.from(
+      new Set([...byWeekStart.keys(), ...removalsByWeekStart.keys()])
+    ).sort();
+    if (weekStarts.length === 0) return;
 
-    const weekStarts = Array.from(byWeekStart.keys()).sort();
     const weekIds = weekStarts.map(weekIdFromMonday);
     const existingByWeek = await readTeamWeeksEntries(teamId, weekIds);
 
     for (const wStart of weekStarts) {
       const wId = weekIdFromMonday(wStart);
       const patches = byWeekStart.get(wStart) || [];
+      const removals = removalsByWeekStart.get(wStart) || [];
       const patchKeys = new Set(patches.map(p => `${p.memberId}::${p.dayIndex}`));
-      const kept = (existingByWeek[wId] || []).filter(e => !patchKeys.has(`${e.memberId}::${e.dayIndex}`));
+      const removalKeys = new Set(
+        removals.map(r => `${r.memberId}::${r.dayIndex}::${r.prevShiftTypeId}`)
+      );
+      const kept = (existingByWeek[wId] || []).filter(e => {
+        if (patchKeys.has(`${e.memberId}::${e.dayIndex}`)) return false;
+        if (removalKeys.has(`${e.memberId}::${e.dayIndex}::${e.shiftTypeId}`)) return false;
+        return true;
+      });
       const added: ScheduleEntry[] = patches.map(p => ({
         id: sanitizeId(`${p.memberId}__d${p.dayIndex}__${p.shiftTypeId}`),
         ownerId: user.uid,
@@ -2278,9 +2312,71 @@ function TurnosProApp() {
       await saveWeekEntriesBatch(teamId, wStart, formatWeekLabel(wStart), [...kept, ...added]);
     }
 
+    setEntriesMutationTick(t => t + 1);
     if (user.isLocalDemo) {
       syncLocalDemoToReact(weekId, monthRows);
     }
+  };
+
+  const removeExtraVacEntriesFromSchedules = async (
+    teamId: string,
+    items: Array<{ memberId: string; dates: string[] }>
+  ): Promise<number> => {
+    if (!user || isReadOnly) return 0;
+    const ws = workspaces[teamId];
+    if (!ws) return 0;
+    const shiftMap = new Map(ws.shiftTypes.map(s => [s.id, s]));
+    const byWeekStart = new Map<string, Set<string>>();
+
+    items.forEach(item => {
+      item.dates.forEach(iso => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return;
+        const dt = parseIsoDate(iso);
+        const mon = getMondayIso(dt);
+        const dayIndex = (dt.getDay() + 6) % 7;
+        if (!byWeekStart.has(mon)) byWeekStart.set(mon, new Set());
+        byWeekStart.get(mon)!.add(`${item.memberId}::${dayIndex}`);
+      });
+    });
+
+    const weekStarts = Array.from(byWeekStart.keys()).sort();
+    if (weekStarts.length === 0) return 0;
+    const existingByWeek = await readTeamWeeksEntries(teamId, weekStarts.map(weekIdFromMonday));
+
+    let removedCount = 0;
+    for (const wStart of weekStarts) {
+      const wId = weekIdFromMonday(wStart);
+      const targets = byWeekStart.get(wStart)!;
+      const orig = existingByWeek[wId] || [];
+      const kept = orig.filter(e => {
+        if (!targets.has(`${e.memberId}::${e.dayIndex}`)) return true;
+        const sh = shiftMap.get(e.shiftTypeId);
+        const code = normalizeCodeKey(sh?.code || '');
+        const isVac = e.shiftTypeId === 'estado_vacaciones' || code === 'V' || code === 'VAC';
+        if (isVac) {
+          removedCount += 1;
+          return false;
+        }
+        return true;
+      });
+      if (kept.length !== orig.length) {
+        await saveWeekEntriesBatch(teamId, wStart, formatWeekLabel(wStart), kept);
+      }
+    }
+
+    setEntriesMutationTick(t => t + 1);
+    if (user.isLocalDemo) {
+      syncLocalDemoToReact(weekId, monthRows);
+    }
+    if (removedCount > 0) {
+      await logScheduleChange(
+        teamId,
+        'edit',
+        `Eliminados ${removedCount} día(s) V sobrantes del cuadrante para coincidir con Plan Vacaciones`,
+        String(accountingYear)
+      );
+    }
+    return removedCount;
   };
 
   const saveVacationPlans = async (
@@ -2412,9 +2508,15 @@ function TurnosProApp() {
       }
     }
 
-    if (params.applyToSchedules && Object.keys(cleanDays).length > 0) {
+    if (params.applyToSchedules) {
+      const previousPlan = (workspaces[teamId]?.vacationPlans || []).find(p => p.id === planId);
       await applyVacationDaysToExistingSchedules(teamId, [
-        { memberId: cleanMemberId, memberName: params.member.name, days: cleanDays },
+        {
+          memberId: cleanMemberId,
+          memberName: params.member.name,
+          days: cleanDays,
+          previousDays: previousPlan?.days,
+        },
       ]);
     }
   };
@@ -5471,6 +5573,11 @@ function TurnosProApp() {
             onSyncContractAllowances={
               isAppOwner && !isReadOnly
                 ? () => syncContractAllowances(activeTeam.id, accountingYear)
+                : undefined
+            }
+            onRemoveExtraVacFromSchedules={
+              isAppOwner && !isReadOnly
+                ? items => removeExtraVacEntriesFromSchedules(activeTeam.id, items)
                 : undefined
             }
           />

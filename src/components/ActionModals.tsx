@@ -941,8 +941,8 @@ export const MemberModal: React.FC<{
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1" title="50 días para fijos, 42 para fijos discontinuos. El día de Asuntos Propios (AP) se contabiliza aparte.">
-                Bolsa vac. (50 fijo / 42 FD)
+              <label className="block font-medium text-slate-700 mb-1" title="30 días para Jefe/Responsable SSTT, 50 para fijos y 42 para fijos discontinuos. El día de Asuntos Propios (AP) se contabiliza aparte.">
+                Bolsa vac. (30 jefe / 50 fijo / 42 FD)
               </label>
               <input
                 type="number"

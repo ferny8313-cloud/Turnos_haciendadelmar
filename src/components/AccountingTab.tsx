@@ -66,6 +66,9 @@ interface AccountingTabProps {
   loadingYearEntries: boolean;
   onSaveLedger: (ledger: AnnualHourLedger) => Promise<void> | void;
   onSyncContractAllowances?: () => Promise<void>;
+  onRemoveExtraVacFromSchedules?: (
+    items: Array<{ memberId: string; dates: string[] }>
+  ) => Promise<number>;
   readOnly?: boolean;
 }
 
@@ -83,6 +86,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   loadingYearEntries,
   onSaveLedger,
   onSyncContractAllowances,
+  onRemoveExtraVacFromSchedules,
   readOnly = false,
 }) => {
   const [selectedMemberId, setSelectedMemberId] = useState<string>('all');
@@ -102,6 +106,8 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   const [draftCarryovers, setDraftCarryovers] = useState<Record<string, string>>({});
   const [draftObservations, setDraftObservations] = useState<Record<string, string>>({});
   const [syncingAllowances, setSyncingAllowances] = useState(false);
+  const [confirmCleanVac, setConfirmCleanVac] = useState(false);
+  const [cleaningVac, setCleaningVac] = useState(false);
 
   const members = sortTeamMembers(ws.teamMembers.filter(m => m.active));
   const visibleMembers =
@@ -120,12 +126,13 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   );
 
   // Sync monthly night hours, vacation days (V only), AP days (AP only — NOT P!), P days (permiso comp. H.E.), extra hours, and sick-leave hours from schedule entries
-  const { syncedStatsByMemberMonth, syncedApDatesByMember } = useMemo(() => {
+  const { syncedStatsByMemberMonth, syncedApDatesByMember, syncedVacDatesByMemberMonth } = useMemo(() => {
     const map = new Map<
       string,
       { nightHours: number; vacDays: number; apDays: number; pDays: number; sickHours: number; extraHours: number }
     >();
     const apDatesMap = new Map<string, Set<string>>();
+    const vacDatesMap = new Map<string, Set<string>>();
     const seenEntryKeys = new Set<string>();
     const seenAbsenceDates = new Set<string>();
     const memberById = new Map(ws.teamMembers.map(m => [m.id, m]));
@@ -164,8 +171,11 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         cur.nightHours += computeShiftNightHours(sh, member);
         if (isAbsenceShift(sh) && !seenAbsenceDates.has(uniqAbsKey)) {
           seenAbsenceDates.add(uniqAbsKey);
-          if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') cur.vacDays += 1;
-          else if (isApShift(sh)) {
+          if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') {
+            cur.vacDays += 1;
+            if (!vacDatesMap.has(k)) vacDatesMap.set(k, new Set());
+            vacDatesMap.get(k)!.add(dateIso);
+          } else if (isApShift(sh)) {
             cur.apDays += 1;
             const ddmmyyyy = `${String(dayDt.getDate()).padStart(2, '0')}/${String(dayDt.getMonth() + 1).padStart(
               2,
@@ -195,8 +205,42 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       );
     });
 
-    return { syncedStatsByMemberMonth: map, syncedApDatesByMember: sortedApDates };
+    const sortedVacDates = new Map<string, string[]>();
+    vacDatesMap.forEach((set, key) => {
+      sortedVacDates.set(key, Array.from(set).sort());
+    });
+
+    return {
+      syncedStatsByMemberMonth: map,
+      syncedApDatesByMember: sortedApDates,
+      syncedVacDatesByMemberMonth: sortedVacDates,
+    };
   }, [yearEntries, year, schedByWeekId, ws.shiftTypes, ws.teamMembers]);
+
+  const planVacDatesByMemberMonth = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const plansWithYear = (ws.vacationPlans || []).filter(p => Number(p.year) === year);
+    const shiftMap = new Map(ws.shiftTypes.map(s => [s.id, s]));
+    const membersWithPlan = new Set<string>();
+
+    plansWithYear.forEach(plan => {
+      membersWithPlan.add(plan.memberId);
+      Object.entries(plan.days || {}).forEach(([iso, sId]) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || Number(iso.slice(0, 4)) !== year) return;
+        const sh = shiftMap.get(sId);
+        const code = normalizeCodeKey(sh?.code || '');
+        if (sId === 'estado_vacaciones' || code === 'V' || code === 'VAC') {
+          const mk = iso.slice(5, 7);
+          const k = `${plan.memberId}__${mk}`;
+          if (!map.has(k)) map.set(k, []);
+          map.get(k)!.push(iso);
+        }
+      });
+    });
+
+    map.forEach((arr, key) => map.set(key, Array.from(new Set(arr)).sort()));
+    return { map, membersWithPlan };
+  }, [ws.vacationPlans, ws.shiftTypes, year]);
 
   const getLedgerForMember = (member: TeamMember): AnnualHourLedger => {
     const targetId = ledgerIdFromYearMember(year, member.id);
@@ -223,6 +267,51 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       return storedMemberVal !== expected || (ledger !== undefined && storedLedgerVal !== expected) || hasContractPatch;
     }).length;
   }, [members, ws.ledgers, year]);
+
+  const vacDiscrepancies = useMemo(() => {
+    const items: Array<{
+      member: TeamMember;
+      monthKey: string;
+      monthLabel: string;
+      accValue: number;
+      isManual: boolean;
+      schedDates: string[];
+      planDates: string[];
+      extraInSched: string[];
+    }> = [];
+    members.forEach(m => {
+      if (!planVacDatesByMemberMonth.membersWithPlan.has(m.id)) return;
+      const targetId = ledgerIdFromYearMember(year, m.id);
+      const ledger =
+        (ws.ledgers || []).find(l => l.id === targetId || (l.year === year && l.memberId === m.id)) ||
+        createEmptyLedger(year, m, team.ownerId || '');
+      MONTH_KEYS.forEach((mk, idx) => {
+        const key = `${m.id}__${mk}`;
+        const schedDates = syncedVacDatesByMemberMonth.get(key) || [];
+        const planDates = planVacDatesByMemberMonth.map.get(key) || [];
+        const mData = ledger.months?.[mk];
+        const explicit = mData?.vacaciones;
+        const isManual =
+          typeof explicit === 'number' && !(explicit === 0 && schedDates.length > 0);
+        const accValue = isManual ? (explicit as number) : schedDates.length;
+        const planSet = new Set(planDates);
+        const extraInSched = schedDates.filter(d => !planSet.has(d));
+        if (accValue !== planDates.length || extraInSched.length > 0) {
+          items.push({
+            member: m,
+            monthKey: mk,
+            monthLabel: SHORT_MONTH_LABELS[idx],
+            accValue,
+            isManual,
+            schedDates,
+            planDates,
+            extraInSched,
+          });
+        }
+      });
+    });
+    return items;
+  }, [members, ws.ledgers, year, team.ownerId, planVacDatesByMemberMonth, syncedVacDatesByMemberMonth]);
 
   const getEffectiveCellNumber = (
     ledger: AnnualHourLedger,
@@ -448,7 +537,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             {team.name} · Registro anual de horas {year}
           </h2>
           <p className="text-xs text-slate-500">
-            H.Extra (×1,75), Vacaciones (V: 50 fijo / 42 fijo discontinuo), Asuntos propios (AP: 1 día aparte) y Nocturnidad se sincronizan del cuadrante. Los permisos P son compensación de horas extras (no AP).
+            H.Extra (×1,75), Vacaciones (V: 30 jefe SSTT / 50 fijo / 42 fijo discontinuo), Asuntos propios (AP: 1 día aparte) y Nocturnidad se sincronizan del cuadrante. Los permisos P son compensación de horas extras (no AP).
           </p>
         </div>
 
@@ -509,7 +598,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           <div className="text-[#7c5800]">
             <strong>Bolsas o contratos desactualizados en la base de datos:</strong> {mismatchedMembersCount}{' '}
             {mismatchedMembersCount === 1 ? 'trabajador tiene' : 'trabajadores tienen'} datos pendientes de guardar. La vista ya aplica{' '}
-            <strong>50 vac. + 1 AP</strong> (fijos), <strong>42 vac. + 1 AP</strong> (fijos discontinuos, incluido Alejandro Mingorance) y los contratos de Frederic y Kevin.
+            <strong>30 vac. + 1 AP</strong> (jefe SSTT), <strong>50 vac. + 1 AP</strong> (fijos), <strong>42 vac. + 1 AP</strong> (fijos discontinuos) y los contratos de Frederic y Kevin.
           </div>
           <button
             type="button"
@@ -524,8 +613,113 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             }}
             className="px-3 py-1.5 rounded-lg bg-[#c59316] hover:bg-[#946800] text-white font-semibold disabled:opacity-50 cursor-pointer shrink-0"
           >
-            {syncingAllowances ? 'Guardando...' : 'Guardar bolsas (50 / 42)'}
+            {syncingAllowances ? 'Guardando...' : 'Guardar bolsas (30 / 50 / 42)'}
           </button>
+        </div>
+      )}
+
+      {vacDiscrepancies.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-amber-950">
+              Diferencias entre Contabilidad (cuadrante / ajuste manual) y el Plan de Vacaciones ({year}):
+            </div>
+            {!readOnly && onRemoveExtraVacFromSchedules && (
+              <div className="flex items-center gap-1.5">
+                {vacDiscrepancies.some(d => d.isManual) && (
+                  <button
+                    type="button"
+                    disabled={cleaningVac}
+                    onClick={async () => {
+                      setCleaningVac(true);
+                      try {
+                        for (const d of vacDiscrepancies.filter(x => x.isManual)) {
+                          const ledger = getLedgerForMember(d.member);
+                          const nextMonths = { ...(ledger.months || {}) };
+                          if (nextMonths[d.monthKey]) {
+                            const nextObj = { ...nextMonths[d.monthKey] };
+                            delete nextObj.vacaciones;
+                            if (Object.keys(nextObj).length > 0) nextMonths[d.monthKey] = nextObj;
+                            else delete nextMonths[d.monthKey];
+                            await onSaveLedger({ ...ledger, months: nextMonths });
+                          }
+                        }
+                      } finally {
+                        setCleaningVac(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-amber-400 bg-white text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                  >
+                    Quitar ajustes manuales
+                  </button>
+                )}
+                {vacDiscrepancies.some(d => d.extraInSched.length > 0) &&
+                  (confirmCleanVac ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={cleaningVac}
+                        onClick={async () => {
+                          setCleaningVac(true);
+                          try {
+                            const byMember = new Map<string, Set<string>>();
+                            vacDiscrepancies.forEach(d => {
+                              if (d.extraInSched.length === 0) return;
+                              if (!byMember.has(d.member.id)) byMember.set(d.member.id, new Set());
+                              d.extraInSched.forEach(iso => byMember.get(d.member.id)!.add(iso));
+                            });
+                            await onRemoveExtraVacFromSchedules(
+                              Array.from(byMember.entries()).map(([memberId, set]) => ({
+                                memberId,
+                                dates: Array.from(set).sort(),
+                              }))
+                            );
+                          } finally {
+                            setCleaningVac(false);
+                            setConfirmCleanVac(false);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+                      >
+                        {cleaningVac ? 'Quitando...' : 'Sí, quitar V sobrantes'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmCleanVac(false)}
+                        className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-600 cursor-pointer"
+                      >
+                        No
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCleanVac(true)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                    >
+                      Quitar V extra del cuadrante
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+          <ul className="space-y-1 text-[11px] text-amber-900">
+            {vacDiscrepancies.slice(0, 8).map(d => {
+              const extraDaysTxt = d.extraInSched.map(iso => Number(iso.slice(8, 10))).join(', ');
+              return (
+                <li key={`${d.member.id}_${d.monthKey}`}>
+                  <strong>{d.member.name}</strong> · {d.monthLabel} {year}: Contabilidad{' '}
+                  <strong>{formatNum(d.accValue)} d</strong>
+                  {d.isManual ? ' (valor manual)' : ''} vs Plan Vacaciones{' '}
+                  <strong>{d.planDates.length} d</strong>
+                  {d.extraInSched.length > 0 ? ` — días V sobrantes en cuadrante: ${extraDaysTxt}` : ''}
+                </li>
+              );
+            })}
+            {vacDiscrepancies.length > 8 && (
+              <li>...y {vacDiscrepancies.length - 8} diferencia(s) más.</li>
+            )}
+          </ul>
         </div>
       )}
 
@@ -723,6 +917,13 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                               editingCell.monthKey === mKey &&
                               editingCell.concept === concept.key;
 
+                            const vacKey = `${member.id}__${mKey}`;
+                            const vacSchedDates = concept.isVacRow ? syncedVacDatesByMemberMonth.get(vacKey) || [] : [];
+                            const vacPlanDates = concept.isVacRow ? planVacDatesByMemberMonth.map.get(vacKey) || [] : [];
+                            const hasVacPlanForMember = concept.isVacRow && planVacDatesByMemberMonth.membersWithPlan.has(member.id);
+                            const isVacMismatch =
+                              concept.isVacRow && hasVacPlanForMember && value !== vacPlanDates.length;
+
                             return (
                               <td
                                 key={mKey}
@@ -738,7 +939,24 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                   }
                                 }}
                                 title={
-                                  readOnly
+                                  concept.isVacRow
+                                    ? (() => {
+                                        const parts: string[] = [];
+                                        if (!isSynced && value > 0) parts.push(`Valor manual: ${formatNum(value)} d (borra la celda para volver a automático)`);
+                                        if (vacSchedDates.length > 0) {
+                                          parts.push(`Cuadrante (${vacSchedDates.length} d): días ${vacSchedDates.map(iso => Number(iso.slice(8, 10))).join(', ')}`);
+                                        }
+                                        if (hasVacPlanForMember) {
+                                          parts.push(
+                                            vacPlanDates.length > 0
+                                              ? `Plan Vacaciones (${vacPlanDates.length} d): días ${vacPlanDates.map(iso => Number(iso.slice(8, 10))).join(', ')}`
+                                              : 'Plan Vacaciones: 0 d'
+                                          );
+                                        }
+                                        if (parts.length === 0) parts.push('Días de vacaciones (V) tomados — sin incluir AP ni P (clic para editar)');
+                                        return parts.join(' · ');
+                                      })()
+                                    : readOnly
                                     ? ''
                                     : concept.isExtraRow && isSynced
                                     ? 'Horas extra anotadas en los turnos del cuadrante (se multiplican ×1,75; clic para ajustar o borrar para volver a automático)'
@@ -751,8 +969,6 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                           ? `Horas disfrutadas por compensación de H.E. (${pDays} día(s) P en el cuadrante este mes · clic para editar)`
                                           : 'Horas disfrutadas por compensación de H.E. (clic para editar)';
                                       })()
-                                    : concept.isVacRow && isSynced
-                                    ? 'Días de vacaciones (V) tomados según los turnos del cuadrante — sin incluir AP ni P (clic para ajustar o borrar para volver a automático)'
                                     : concept.isApRow && isSynced
                                     ? 'Día(s) de asuntos propios (AP) según el cuadrante — no incluye P (permiso retribuido por comp. H.E.) ni vacaciones'
                                     : 'Clic para editar'
@@ -760,7 +976,9 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                 className={`px-1 py-1 text-center font-mono-tabular border-r border-slate-200 ${
                                   readOnly ? '' : 'cursor-pointer hover:bg-[#edf3f1]'
                                 } ${
-                                  concept.isExtraRow && isSynced
+                                  isVacMismatch
+                                    ? 'bg-amber-100/80 text-amber-950 ring-1 ring-inset ring-amber-400'
+                                    : concept.isExtraRow && isSynced
                                     ? 'bg-[#fef9e7] text-[#7c5800]'
                                     : concept.isApRow && isSynced
                                     ? 'bg-rose-50 text-rose-800'

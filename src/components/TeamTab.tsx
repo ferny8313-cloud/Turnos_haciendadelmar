@@ -248,7 +248,9 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                           const cType = getMemberContractType(member);
                           if (cType === 'fijo') return null;
                           const badgeCls =
-                            cType === 'fijo_discontinuo'
+                            cType === 'jefe_sstt'
+                              ? 'bg-[#fef9e7] border-[#c59316]/45 text-[#7c5800]'
+                              : cType === 'fijo_discontinuo'
                               ? 'bg-amber-50 border-amber-200 text-amber-800'
                               : cType === 'prejubilacion'
                               ? 'bg-sky-50 border-sky-200 text-sky-800'
