@@ -350,7 +350,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'year', 'memberId', 'fuerzasMayorAllowance',
-          'vacacionesAllowance', 'apDate', 'observations', 'months'
+          'vacacionesAllowance', 'vacacionesCarryover', 'apDate', 'observations', 'months'
         ])
         && data.id == ledgerId
         && isValidId(data.id)
@@ -366,6 +366,7 @@ service cloud.firestore {
         && data.vacacionesAllowance is number
         && data.vacacionesAllowance >= 0
         && data.vacacionesAllowance <= 365
+        && (!('vacacionesCarryover' in data) || (data.vacacionesCarryover is number && data.vacacionesCarryover >= -365 && data.vacacionesCarryover <= 365))
         && data.apDate is string
         && data.apDate.size() <= 40
         && data.observations is string
@@ -670,7 +671,7 @@ service cloud.firestore {
             && incoming().year == existing().year
             && incoming().memberId == existing().memberId
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'fuerzasMayorAllowance', 'vacacionesAllowance', 'apDate', 'observations', 'months'
+              'fuerzasMayorAllowance', 'vacacionesAllowance', 'vacacionesCarryover', 'apDate', 'observations', 'months'
             ]);
           allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(ledgerId) && isTeamParentOwned(userId, teamId);
         }
@@ -843,7 +844,7 @@ service cloud.firestore {
           && incoming().year == existing().year
           && incoming().memberId == existing().memberId
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fuerzasMayorAllowance', 'vacacionesAllowance', 'apDate', 'observations', 'months'
+            'fuerzasMayorAllowance', 'vacacionesAllowance', 'vacacionesCarryover', 'apDate', 'observations', 'months'
           ]);
         allow delete: if isVerifiedOwner(userId) && isValidId(ledgerId);
       }

@@ -2101,6 +2101,10 @@ function TurnosProApp() {
       memberId: cleanMemberId,
       fuerzasMayorAllowance: Math.max(0, Math.min(500, Number(ledger.fuerzasMayorAllowance ?? 32))),
       vacacionesAllowance: Math.max(0, Math.min(365, Number(ledger.vacacionesAllowance ?? defaultVac))),
+      vacacionesCarryover: Math.max(
+        -365,
+        Math.min(365, Number.isFinite(Number(ledger.vacacionesCarryover)) ? Math.round(Number(ledger.vacacionesCarryover) * 100) / 100 : 0)
+      ),
       apDate: clampStr(ledger.apDate || '', 40),
       observations: clampStr(ledger.observations || '', 1000),
       months: cleanMonths,
@@ -2192,6 +2196,10 @@ function TurnosProApp() {
           memberId: sanitizeId(existingLedger.memberId),
           fuerzasMayorAllowance: Math.max(0, Math.min(500, Number(existingLedger.fuerzasMayorAllowance ?? 32))),
           vacacionesAllowance: expected,
+          vacacionesCarryover: Math.max(
+            -365,
+            Math.min(365, Number.isFinite(Number(existingLedger.vacacionesCarryover)) ? Number(existingLedger.vacacionesCarryover) : 0)
+          ),
           apDate: clampStr(existingLedger.apDate || '', 40),
           observations: clampStr(existingLedger.observations || '', 1000),
           months: existingLedger.months || {},

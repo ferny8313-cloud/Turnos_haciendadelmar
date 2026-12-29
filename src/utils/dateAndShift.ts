@@ -873,6 +873,7 @@ export function createEmptyLedger(year: number, member: TeamMember, ownerId = ''
     memberId: member.id,
     fuerzasMayorAllowance: 32,
     vacacionesAllowance: resolveMemberVacationAllowance(member),
+    vacacionesCarryover: 0,
     apDate: '',
     observations: '',
     months: {},

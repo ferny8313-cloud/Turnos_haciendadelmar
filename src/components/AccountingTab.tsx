@@ -99,6 +99,8 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   } | null>(null);
   const [draftApDates, setDraftApDates] = useState<Record<string, string>>({});
   const [draftAllowances, setDraftAllowances] = useState<Record<string, number>>({});
+  const [draftCarryovers, setDraftCarryovers] = useState<Record<string, string>>({});
+  const [draftObservations, setDraftObservations] = useState<Record<string, string>>({});
   const [syncingAllowances, setSyncingAllowances] = useState(false);
 
   const members = sortTeamMembers(ws.teamMembers.filter(m => m.active));
@@ -108,6 +110,8 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
   useEffect(() => {
     setDraftApDates({});
     setDraftAllowances({});
+    setDraftCarryovers({});
+    setDraftObservations({});
   }, [team.id, year]);
 
   const schedByWeekId = useMemo(
@@ -339,6 +343,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
         memberName: member.name,
         employeeNumber: member.employeeNumber || '',
         apDate: getEffectiveApDateText(ledger, member.id),
+        observations: (ledger.observations || '').trim(),
         rows: CONCEPT_ROWS.map(c => {
           const sum = sumByKey(c.key);
           let extra = '';
@@ -347,12 +352,19 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           } else if (c.key === 'disfrutados') {
             extra = `Quedan ${formatNum(net)} h`;
           } else if (c.hasAllowance === 'fuerzasMayorAllowance') {
-            extra = `${formatNum(Math.max(0, (ledger.fuerzasMayorAllowance ?? 32) - sum))} / ${formatNum(ledger.fuerzasMayorAllowance ?? 32)}`;
+            const fmBolsa = ledger.fuerzasMayorAllowance ?? 32;
+            extra = `${formatNum(round2(fmBolsa - sum))} / ${formatNum(fmBolsa)}`;
           } else if (c.hasAllowance === 'vacacionesAllowance') {
-            const bolsa = resolveMemberVacationAllowance(member, ledger.vacacionesAllowance);
-            extra = `${formatNum(Math.max(0, bolsa - sum))} / ${formatNum(bolsa)}`;
+            const baseBolsa = resolveMemberVacationAllowance(member, ledger.vacacionesAllowance);
+            const carry = Number.isFinite(Number(ledger.vacacionesCarryover))
+              ? Number(ledger.vacacionesCarryover)
+              : 0;
+            const effBolsa = round2(baseBolsa + carry);
+            const rem = round2(effBolsa - sum);
+            const carryNote = carry !== 0 ? ` (${carry > 0 ? '+' : ''}${formatNum(carry)} ant.)` : '';
+            extra = `${formatNum(rem)} / ${formatNum(effBolsa)}${carryNote}`;
           } else if (c.hasAllowance === 'apAllowance') {
-            extra = `${formatNum(Math.max(0, DEFAULT_AP_DAYS - sum))} / ${DEFAULT_AP_DAYS}`;
+            extra = `${formatNum(round2(DEFAULT_AP_DAYS - sum))} / ${DEFAULT_AP_DAYS}`;
           }
           return {
             label: c.label,
@@ -395,16 +407,25 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           extra = `Quedan ${formatNum(net)} h`;
         } else if (c.hasAllowance === 'fuerzasMayorAllowance') {
           const fmBolsa = ledger.fuerzasMayorAllowance ?? 32;
-          extra = `${formatNum(Math.max(0, fmBolsa - sum))} / ${formatNum(fmBolsa)}`;
+          extra = `${formatNum(round2(fmBolsa - sum))} / ${formatNum(fmBolsa)}`;
         } else if (c.hasAllowance === 'vacacionesAllowance') {
-          const vacBolsa = resolveMemberVacationAllowance(member, ledger.vacacionesAllowance);
-          extra = `${formatNum(Math.max(0, vacBolsa - sum))} / ${formatNum(vacBolsa)}`;
+          const baseBolsa = resolveMemberVacationAllowance(member, ledger.vacacionesAllowance);
+          const carry = Number.isFinite(Number(ledger.vacacionesCarryover))
+            ? Number(ledger.vacacionesCarryover)
+            : 0;
+          const effBolsa = round2(baseBolsa + carry);
+          const rem = round2(effBolsa - sum);
+          const carryNote = carry !== 0 ? ` (${carry > 0 ? '+' : ''}${formatNum(carry)} ant.)` : '';
+          extra = `${formatNum(rem)} / ${formatNum(effBolsa)}${carryNote}`;
         } else if (c.hasAllowance === 'apAllowance') {
-          extra = `${formatNum(Math.max(0, DEFAULT_AP_DAYS - sum))} / ${DEFAULT_AP_DAYS}`;
+          extra = `${formatNum(round2(DEFAULT_AP_DAYS - sum))} / ${DEFAULT_AP_DAYS}`;
         }
         lines.push([`"${c.label}"`, '', ...vals, formatNum(sum), `"${extra}"`, rIdx === 0 ? apDateText : ''].join(';'));
       });
       lines.push(`"TOTAL SALDO (H.Extras x1,75 - Disfrutados)";;;;;;;;;;;;;"${formatNum(net)} h";"(1h = 1,75h)";`);
+      if (ledger.observations && ledger.observations.trim()) {
+        lines.push(`"OBSERVACIONES";"${ledger.observations.replace(/"/g, '""').trim()}"`);
+      }
       lines.push('');
     });
     const blob = new Blob([`\ufeff${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
@@ -566,6 +587,24 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             const vacAllowance =
               draftAllowances[`${member.id}_vac`] ??
               resolveMemberVacationAllowance(member, ledger.vacacionesAllowance);
+            const storedCarry = Number.isFinite(Number(ledger.vacacionesCarryover))
+              ? Number(ledger.vacacionesCarryover)
+              : 0;
+            const carryDraftStr = draftCarryovers[member.id];
+            const parsedCarryDraft =
+              carryDraftStr !== undefined
+                ? Number(String(carryDraftStr).replace(',', '.'))
+                : storedCarry;
+            const vacCarryover = Number.isFinite(parsedCarryDraft)
+              ? Math.max(-365, Math.min(365, round2(parsedCarryDraft)))
+              : storedCarry;
+            const effectiveVacAllowance = round2(vacAllowance + vacCarryover);
+            const vacEnjoyedSum = MONTH_KEYS.reduce(
+              (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'vacaciones').value,
+              0
+            );
+            const vacRemaining = round2(effectiveVacAllowance - vacEnjoyedSum);
+            const obsVal = draftObservations[member.id] ?? ledger.observations ?? '';
 
             const hExtrasSum = MONTH_KEYS.reduce(
               (acc, mk) => acc + getEffectiveCellNumber(ledger, member.id, mk, 'hExtras').value,
@@ -579,7 +618,8 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             const netSaldo = round2(hExtrasCompensadas - disfrutadosSum);
 
             return (
-              <ZoomableGridWrapper key={member.id} minWidth={1020}>
+              <div key={member.id} className="space-y-1.5">
+              <ZoomableGridWrapper minWidth={1020}>
                 <table className="w-full min-w-[1020px] border-collapse text-xs">
                   <thead>
                     <tr className="bg-[#006356] text-white">
@@ -806,32 +846,56 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                 )}
                               </div>
                             ) : concept.hasAllowance === 'vacacionesAllowance' ? (
-                              <div className="flex items-center justify-center gap-1">
-                                <span className="font-semibold text-emerald-800">
-                                  {formatNum(Math.max(0, vacAllowance - rowSum))}/
-                                </span>
-                                {readOnly ? (
-                                  <span className="text-[11px] text-slate-600">{vacAllowance}</span>
-                                ) : (
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={365}
-                                    value={vacAllowance}
-                                    onChange={e =>
-                                      setDraftAllowances(prev => ({
-                                        ...prev,
-                                        [`${member.id}_vac`]: Number(e.target.value),
-                                      }))
+                              <div className="flex flex-col items-center justify-center leading-tight">
+                                <div className="flex items-center justify-center gap-0.5">
+                                  <span
+                                    className={`font-bold ${
+                                      vacRemaining < 0 ? 'text-rose-700' : 'text-emerald-800'
+                                    }`}
+                                    title={
+                                      vacRemaining < 0
+                                        ? `Exceso de ${formatNum(Math.abs(vacRemaining))} día(s) sobre la bolsa efectiva de ${formatNum(effectiveVacAllowance)}`
+                                        : `Restan ${formatNum(vacRemaining)} de ${formatNum(effectiveVacAllowance)} días efectivos`
                                     }
-                                    onBlur={e =>
-                                      onSaveLedger({
-                                        ...ledger,
-                                        vacacionesAllowance: Math.max(0, Math.min(365, Number(e.target.value || 0))),
-                                      })
-                                    }
-                                    className="w-10 text-center rounded border border-slate-200 bg-white px-0.5 py-0.5 text-[11px]"
-                                  />
+                                  >
+                                    {formatNum(vacRemaining)}/
+                                  </span>
+                                  {readOnly ? (
+                                    <span className="text-[11px] text-slate-600">
+                                      {formatNum(effectiveVacAllowance)}
+                                    </span>
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={365}
+                                      title={`Bolsa legal anual de ${year} (el arrastre de ${year - 1} se ajusta debajo)`}
+                                      value={vacAllowance}
+                                      onChange={e =>
+                                        setDraftAllowances(prev => ({
+                                          ...prev,
+                                          [`${member.id}_vac`]: Number(e.target.value),
+                                        }))
+                                      }
+                                      onBlur={e =>
+                                        onSaveLedger({
+                                          ...ledger,
+                                          vacacionesAllowance: Math.max(0, Math.min(365, Number(e.target.value || 0))),
+                                        })
+                                      }
+                                      className="w-10 text-center rounded border border-slate-200 bg-white px-0.5 py-0.5 text-[11px]"
+                                    />
+                                  )}
+                                </div>
+                                {vacCarryover !== 0 && (
+                                  <span
+                                    className={`text-[9.5px] font-semibold mt-0.5 ${
+                                      vacCarryover > 0 ? 'text-emerald-700' : 'text-rose-700'
+                                    }`}
+                                    title={`Bolsa efectiva ${formatNum(effectiveVacAllowance)} = ${formatNum(vacAllowance)} ${vacCarryover > 0 ? '+' : '−'} ${formatNum(Math.abs(vacCarryover))} de ${year - 1}`}
+                                  >
+                                    {vacCarryover > 0 ? `+${formatNum(vacCarryover)}` : formatNum(vacCarryover)} ant. (={formatNum(effectiveVacAllowance)})
+                                  </span>
                                 )}
                               </div>
                             ) : concept.hasAllowance === 'apAllowance' ? (
@@ -841,7 +905,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                 }`}
                                 title={`Asuntos propios independientes de las vacaciones (${DEFAULT_AP_DAYS} día anual)`}
                               >
-                                {formatNum(Math.max(0, DEFAULT_AP_DAYS - rowSum))} / {DEFAULT_AP_DAYS}
+                                {formatNum(round2(DEFAULT_AP_DAYS - rowSum))} / {DEFAULT_AP_DAYS}
                               </span>
                             ) : (
                               ''
@@ -900,6 +964,116 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                   </tfoot>
                 </table>
               </ZoomableGridWrapper>
+              <div className="bg-[#f6f8f7] border border-[#d8e1de] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+                <div className="flex items-center gap-2 shrink-0">
+                  <label
+                    htmlFor={`carry-${member.id}`}
+                    className="font-semibold text-[#004d43] whitespace-nowrap"
+                    title={`Usa positivo (+4) si le quedaron días pendientes de ${year - 1}, o negativo (-2) si disfrutó días de más en ${year - 1}`}
+                  >
+                    Arrastre {year - 1}:
+                  </label>
+                  {readOnly ? (
+                    <span
+                      className={`font-mono-tabular font-bold px-2 py-0.5 rounded border ${
+                        vacCarryover > 0
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : vacCarryover < 0
+                          ? 'bg-rose-50 border-rose-200 text-rose-700'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {vacCarryover > 0 ? `+${formatNum(vacCarryover)}` : formatNum(vacCarryover)} d
+                    </span>
+                  ) : (
+                    <input
+                      id={`carry-${member.id}`}
+                      type="text"
+                      inputMode="decimal"
+                      value={carryDraftStr !== undefined ? carryDraftStr : String(storedCarry)}
+                      onChange={e =>
+                        setDraftCarryovers(prev => ({
+                          ...prev,
+                          [member.id]: e.target.value,
+                        }))
+                      }
+                      onBlur={e => {
+                        const raw = e.target.value.trim().replace(',', '.');
+                        const parsed = raw === '' || raw === '-' || raw === '+' ? 0 : Number(raw);
+                        const safe = Number.isFinite(parsed)
+                          ? Math.max(-365, Math.min(365, round2(parsed)))
+                          : storedCarry;
+                        setDraftCarryovers(prev => {
+                          const next = { ...prev };
+                          delete next[member.id];
+                          return next;
+                        });
+                        if (safe !== storedCarry) {
+                          onSaveLedger({ ...ledger, vacacionesCarryover: safe });
+                        }
+                      }}
+                      placeholder="0"
+                      title={`Positivo (+4) = pendientes de ${year - 1}. Negativo (-2) = gastó de más en ${year - 1}.`}
+                      className={`w-16 text-center rounded-lg border px-2 py-1 text-xs font-mono-tabular font-bold bg-white ${
+                        vacCarryover > 0
+                          ? 'border-emerald-300 text-emerald-800'
+                          : vacCarryover < 0
+                          ? 'border-rose-300 text-rose-700'
+                          : 'border-slate-300 text-slate-700'
+                      }`}
+                    />
+                  )}
+                  <span className="text-[11px] text-slate-600 whitespace-nowrap">
+                    Bolsa {year}: <strong className="font-mono-tabular">{formatNum(effectiveVacAllowance)} d</strong>
+                    {' · '}
+                    {vacRemaining < 0 ? (
+                      <strong className="text-rose-700 font-mono-tabular">
+                        Exceso {formatNum(vacRemaining)} d
+                      </strong>
+                    ) : (
+                      <strong className="text-emerald-800 font-mono-tabular">
+                        Restan {formatNum(vacRemaining)} d
+                      </strong>
+                    )}
+                  </span>
+                </div>
+
+                <div className="flex-1 min-w-[240px] flex items-center gap-2">
+                  <label
+                    htmlFor={`obs-${member.id}`}
+                    className="font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    Observaciones:
+                  </label>
+                  {readOnly ? (
+                    <span className="text-slate-600 text-[11px] truncate">
+                      {obsVal || '—'}
+                    </span>
+                  ) : (
+                    <input
+                      id={`obs-${member.id}`}
+                      type="text"
+                      maxLength={1000}
+                      value={obsVal}
+                      placeholder={`Ej. +4 días pendientes de ${year - 1} / -2 días compensados por exceso...`}
+                      onChange={e =>
+                        setDraftObservations(prev => ({
+                          ...prev,
+                          [member.id]: e.target.value,
+                        }))
+                      }
+                      onBlur={e => {
+                        const nextObs = e.target.value.trim().slice(0, 1000);
+                        if (nextObs !== (ledger.observations || '').trim()) {
+                          onSaveLedger({ ...ledger, observations: nextObs });
+                        }
+                      }}
+                      className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400"
+                    />
+                  )}
+                </div>
+              </div>
+              </div>
             );
           })}
         </div>

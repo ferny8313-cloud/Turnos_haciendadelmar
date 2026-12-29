@@ -127,6 +127,7 @@
         "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fuerzasMayorAllowance": { "type": "number" },
         "vacacionesAllowance": { "type": "number" },
+        "vacacionesCarryover": { "type": "number", "minimum": -365, "maximum": 365 },
         "apDate": { "type": "string", "maxLength": 40 },
         "observations": { "type": "string", "maxLength": 1000 },
         "months": { "type": "object" }

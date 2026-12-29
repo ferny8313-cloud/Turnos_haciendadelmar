@@ -737,6 +737,7 @@ export function exportAccountingPdf(params: {
     memberName: string;
     employeeNumber: string;
     apDate: string;
+    observations?: string;
     rows: Array<{ label: string; months: string[]; sum: string; extra: string }>;
     netBalance: string;
   }>;
@@ -753,7 +754,7 @@ export function exportAccountingPdf(params: {
   const monthsShort = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
   ledgers.forEach((item, idx) => {
-    if (idx > 0 && currentY > 128) {
+    if (idx > 0 && currentY > 122) {
       pdfDoc.addPage('a4', 'landscape');
       drawHotelBrandHeader(pdfDoc, `${team.name.toUpperCase()} — REGISTRO CONTABLE DE HORAS ${year}`, {
         titleFontSize: 12.6,
@@ -807,12 +808,26 @@ export function exportAccountingPdf(params: {
             data.cell.styles.textColor = [0, 77, 67];
           }
           data.cell.styles.fontStyle = 'bold';
+        } else if (data.section === 'body' && data.column.index === 15) {
+          const rawTxt = String(data.cell.text?.[0] || '').trim();
+          if (rawTxt.startsWith('-')) {
+            data.cell.styles.textColor = [190, 18, 60];
+            data.cell.styles.fillColor = [255, 241, 242];
+          }
         }
       },
     });
 
     const lastY = (pdfDoc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? currentY + 45;
-    currentY = lastY + 6;
+    if (item.observations && item.observations.trim()) {
+      pdfDoc.setFont('helvetica', 'italic');
+      pdfDoc.setFontSize(7.2);
+      pdfDoc.setTextColor(71, 85, 105);
+      pdfDoc.text(`Obs.: ${item.observations.trim().slice(0, 160)}`, 10, lastY + 3.4);
+      currentY = lastY + 7.5;
+    } else {
+      currentY = lastY + 6;
+    }
   });
 
   applyHotelWatermarkAllPages(pdfDoc);
