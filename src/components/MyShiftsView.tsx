@@ -25,6 +25,7 @@ interface MyShiftsViewProps {
   lockedMemberId?: string;
   hideDraftWeeks?: boolean;
   onSelectMemberId: (id: string) => void;
+  onOpenShareMember?: (memberId: string) => void;
 }
 
 function formatCompactHours(start: string, end: string): string {
@@ -46,6 +47,7 @@ export const MyShiftsView: React.FC<MyShiftsViewProps> = ({
   lockedMemberId,
   hideDraftWeeks = false,
   onSelectMemberId,
+  onOpenShareMember,
 }) => {
   const activeMembers = useMemo(
     () => sortTeamMembers(ws.teamMembers.filter(m => m.active)),
@@ -191,22 +193,33 @@ export const MyShiftsView: React.FC<MyShiftsViewProps> = ({
           </p>
         </div>
 
-        {!lockedMemberId && activeMembers.length > 1 && (
-          <label className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center gap-1.5 text-xs">
-            <span className="text-slate-500 font-medium">Ver persona:</span>
-            <select
-              value={member.id}
-              onChange={e => onSelectMemberId(e.target.value)}
-              className="min-h-[42px] px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white font-semibold"
+        <div className="w-full sm:w-auto flex flex-wrap items-end sm:items-center gap-2">
+          {!lockedMemberId && activeMembers.length > 1 && (
+            <label className="flex-1 sm:flex-initial flex flex-col sm:flex-row sm:items-center gap-1.5 text-xs">
+              <span className="text-slate-500 font-medium">Ver persona:</span>
+              <select
+                value={member.id}
+                onChange={e => onSelectMemberId(e.target.value)}
+                className="min-h-[42px] px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white font-semibold"
+              >
+                {activeMembers.map(m => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {onOpenShareMember && (
+            <button
+              type="button"
+              onClick={() => onOpenShareMember(member.id)}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#006356] hover:bg-[#004d43] text-white text-xs font-semibold cursor-pointer"
             >
-              {activeMembers.map(m => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+              Compartir turno
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-5 gap-1.5 sm:gap-2.5 text-center">

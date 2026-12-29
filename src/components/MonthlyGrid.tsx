@@ -56,6 +56,7 @@ interface MonthlyGridProps {
   onOpenPlanMonth: () => void;
   onOpenImportExcel: () => void;
   onOpenAssignMemberMonth: (memberId?: string) => void;
+  onOpenShareMember?: (memberId: string) => void;
   readOnly?: boolean;
 }
 
@@ -86,6 +87,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
   onOpenPlanMonth,
   onOpenImportExcel,
   onOpenAssignMemberMonth,
+  onOpenShareMember,
   readOnly = false,
 }) => {
   const [qName, setQName] = useState('');
@@ -764,15 +766,26 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                 ))}
               </select>
             </label>
-            {!readOnly && (
-              <button
-                type="button"
-                onClick={() => onOpenAssignMemberMonth(activeMobilePerson.id)}
-                className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-[#006356]/40 bg-[#edf3f1] text-[#004d43] text-xs font-semibold hover:bg-[#dfebe7] cursor-pointer"
-              >
-                Aplicar turno / baja a todo el mes
-              </button>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAssignMemberMonth(activeMobilePerson.id)}
+                  className="flex-1 min-w-[140px] min-h-[38px] px-3 py-1.5 rounded-lg border border-[#006356]/40 bg-[#edf3f1] text-[#004d43] text-xs font-semibold hover:bg-[#dfebe7] cursor-pointer"
+                >
+                  Turno / baja todo el mes
+                </button>
+              )}
+              {onOpenShareMember && (
+                <button
+                  type="button"
+                  onClick={() => onOpenShareMember(activeMobilePerson.id)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#006356] text-white text-xs font-semibold hover:bg-[#004d43] cursor-pointer"
+                >
+                  Compartir turno
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="bg-white border border-[#d8e1de] rounded-xl p-2.5 space-y-2">
@@ -1170,15 +1183,36 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                             <div className="text-[10px] text-[#006356]/80">Ver conteo</div>
                           )}
                         </button>
-                        {!readOnly && !sortMode && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenAssignMemberMonth(member.id)}
-                            title={`Asignar turno o estado a todo el mes de ${member.name}`}
-                            className="shrink-0 px-1.5 py-0.5 rounded border border-[#006356]/30 bg-white/80 hover:bg-[#006356] hover:text-white text-[9.5px] font-semibold text-[#006356] transition-colors cursor-pointer"
-                          >
-                            Mes
-                          </button>
+                        {!sortMode && (!readOnly || onOpenShareMember) && (
+                          <div className="shrink-0 flex items-center gap-1">
+                            {onOpenShareMember && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenShareMember(member.id)}
+                                title={`Compartir turno de ${member.name} (WhatsApp, PDF o enlace)`}
+                                aria-label={`Compartir turno de ${member.name}`}
+                                className="p-1 rounded border border-[#006356]/25 bg-white/85 hover:bg-[#006356] hover:text-white text-[#006356] transition-colors cursor-pointer"
+                              >
+                                <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                  <circle cx="18" cy="5" r="3" />
+                                  <circle cx="6" cy="12" r="3" />
+                                  <circle cx="18" cy="19" r="3" />
+                                  <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+                                  <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+                                </svg>
+                              </button>
+                            )}
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenAssignMemberMonth(member.id)}
+                                title={`Asignar turno o estado a todo el mes de ${member.name}`}
+                                className="px-1.5 py-0.5 rounded border border-[#006356]/30 bg-white/80 hover:bg-[#006356] hover:text-white text-[9.5px] font-semibold text-[#006356] transition-colors cursor-pointer"
+                              >
+                                Mes
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </td>

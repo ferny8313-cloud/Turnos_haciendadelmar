@@ -18,6 +18,7 @@ interface TeamTabProps {
   onEditMember: (memberId: string) => void;
   onDeleteMember: (memberId: string) => void;
   onOpenMemberStats: (memberId: string) => void;
+  onOpenShareMember?: (memberId: string) => void;
   onMoveMemberOrder: (memberId: string, delta: number, onlyActive: boolean) => void;
   onReorderMembersDrag: (dragId: string, dropId: string) => void;
   onLoadSsttTemplate: () => Promise<void> | void;
@@ -33,6 +34,7 @@ export const TeamTab: React.FC<TeamTabProps> = ({
   onEditMember,
   onDeleteMember,
   onOpenMemberStats,
+  onOpenShareMember,
   onMoveMemberOrder,
   onReorderMembersDrag,
   onLoadSsttTemplate,
@@ -308,6 +310,15 @@ export const TeamTab: React.FC<TeamTabProps> = ({
                     >
                       Conteo
                     </button>
+                    {onOpenShareMember && member.active && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenShareMember(member.id)}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#006356]/35 bg-[#edf3f1] text-[#004d43] hover:bg-[#dceae5] font-semibold cursor-pointer"
+                      >
+                        Compartir
+                      </button>
+                    )}
                     {!readOnly && (
                       <>
                         <button

@@ -1,6 +1,6 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ScheduleEntry, ScheduleScope, ShiftType, Team, TeamWorkspace } from '../types';
+import { ScheduleEntry, ScheduleScope, ShiftType, Team, TeamMember, TeamWorkspace } from '../types';
 import {
   HOTEL_EMBLEM_HEADER_PNG,
   HOTEL_LOGO_WATERMARK_PNG,
@@ -818,4 +818,360 @@ export function exportAccountingPdf(params: {
   applyHotelWatermarkAllPages(pdfDoc);
   pdfDoc.save(`contabilidad-horas-${team.name.toLowerCase().replace(/\s+/g, '-')}-${year}.pdf`);
 }
+
+export interface MemberSchedulePdfDay {
+  iso: string;
+  dayNumber: number;
+  dayIndex: number; // 0=Lun .. 6=Dom
+  dayShort: string;
+  dayFull: string;
+  inMonth: boolean;
+  isWeekend: boolean;
+  shift?: ShiftType;
+  startTime?: string;
+  endTime?: string;
+  nightHours?: number;
+  extraHours?: number;
+  note?: string;
+  isDraft?: boolean;
+}
+
+export function exportMemberSchedulePdf(params: {
+  team: Team;
+  member: TeamMember;
+  period: 'mes' | 'semana';
+  periodLabel: string;
+  days: MemberSchedulePdfDay[];
+  summary: {
+    worked: number;
+    rest: number;
+    absences: number;
+    nightHours: number;
+    extraHours: number;
+  };
+}) {
+  const { team, member, period, periodLabel, days, summary } = params;
+  const pdfDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageW = 210;
+  const marginX = 12;
+  const contentW = pageW - marginX * 2;
+
+  // Watermark first (underneath tables/text) or translucent after; draw before for crisp printing on white paper
+  try {
+    const wmW = 104;
+    const wmH = Number(((wmW * 691) / 555).toFixed(2));
+    const wx = (pageW - wmW) / 2;
+    const wy = (297 - wmH) / 2 + 10;
+    pdfDoc.addImage(HOTEL_LOGO_WATERMARK_PNG, 'PNG', wx, wy, wmW, wmH, undefined, 'FAST');
+  } catch {
+    // ignore watermark errors
+  }
+
+  // Brand header (portrait A4 width)
+  const hasBrandFont = registerHotelBrandFont(pdfDoc);
+  const brandFont = hasBrandFont ? 'Marcellus' : 'helvetica';
+  const brandStyle = hasBrandFont ? 'normal' : 'bold';
+
+  const hotelName = 'Hotel Hacienda del Mar';
+  const brandSuffix = '  ·  Meliá Collection';
+
+  pdfDoc.setFont(brandFont, brandStyle);
+  pdfDoc.setFontSize(12);
+  pdfDoc.setTextColor(0, 99, 86);
+  pdfDoc.text(hotelName, marginX, 11.5);
+  const hotelNameW = pdfDoc.getTextWidth(hotelName);
+
+  pdfDoc.setFont(brandFont, brandStyle);
+  pdfDoc.setFontSize(9.5);
+  pdfDoc.setTextColor(148, 104, 0);
+  pdfDoc.text(brandSuffix, marginX + hotelNameW, 11.5);
+
+  pdfDoc.setFont('helvetica', 'bold');
+  pdfDoc.setFontSize(14);
+  pdfDoc.setTextColor(0, 99, 86);
+  pdfDoc.text(`Turnos de ${member.name}`, marginX, 19);
+
+  pdfDoc.setFont('helvetica', 'normal');
+  pdfDoc.setFontSize(9.2);
+  pdfDoc.setTextColor(71, 85, 105);
+  const subtitleParts = [
+    member.role || team.name,
+    team.name,
+    period === 'mes' ? `Mes: ${periodLabel}` : `Semana: ${periodLabel}`,
+  ].filter(Boolean);
+  pdfDoc.text(subtitleParts.join('  ·  '), marginX, 24.5);
+
+  try {
+    pdfDoc.addImage(HOTEL_EMBLEM_HEADER_PNG, 'PNG', pageW - marginX - 14.5, 6.5, 14.5, 13, undefined, 'FAST');
+  } catch {
+    // ignore emblem errors
+  }
+
+  pdfDoc.setDrawColor(197, 147, 22);
+  pdfDoc.setLineWidth(0.6);
+  pdfDoc.line(marginX, 27.5, pageW - marginX, 27.5);
+
+  // Summary KPI cards
+  const kpis = [
+    { label: 'Días trabajados', value: String(summary.worked), color: [0, 99, 86] as [number, number, number] },
+    { label: 'Días libres', value: String(summary.rest), color: [51, 65, 85] as [number, number, number] },
+    { label: 'Vac. / Ausencias', value: String(summary.absences), color: [109, 40, 217] as [number, number, number] },
+    {
+      label: 'Horas nocturnas',
+      value: summary.nightHours > 0 ? formatHoursLabel(summary.nightHours) : '0 h',
+      color: [0, 77, 67] as [number, number, number],
+    },
+  ];
+  const gap = 3;
+  const cardW = (contentW - gap * (kpis.length - 1)) / kpis.length;
+  const cardY = 32;
+  const cardH = 15;
+  kpis.forEach((k, idx) => {
+    const x = marginX + idx * (cardW + gap);
+    pdfDoc.setFillColor(246, 248, 247);
+    pdfDoc.setDrawColor(203, 213, 225);
+    pdfDoc.setLineWidth(0.25);
+    pdfDoc.roundedRect(x, cardY, cardW, cardH, 2, 2, 'FD');
+
+    pdfDoc.setFont('helvetica', 'normal');
+    pdfDoc.setFontSize(7.5);
+    pdfDoc.setTextColor(100, 116, 139);
+    pdfDoc.text(k.label, x + cardW / 2, cardY + 5.3, { align: 'center' });
+
+    pdfDoc.setFont('helvetica', 'bold');
+    pdfDoc.setFontSize(12);
+    pdfDoc.setTextColor(k.color[0], k.color[1], k.color[2]);
+    pdfDoc.text(k.value, x + cardW / 2, cardY + 11.7, { align: 'center' });
+  });
+
+  const usedShiftsMap = new Map<string, { shift: ShiftType; count: number }>();
+  days.forEach(d => {
+    if (d.inMonth && d.shift) {
+      const prev = usedShiftsMap.get(d.shift.id);
+      if (prev) prev.count += 1;
+      else usedShiftsMap.set(d.shift.id, { shift: d.shift, count: 1 });
+    }
+  });
+
+  let afterTableY = 54;
+
+  if (period === 'mes') {
+    const inMonthDays = days.filter(d => d.inMonth);
+    const leadingBlanks = inMonthDays.length > 0 ? inMonthDays[0].dayIndex : 0;
+    const cells: Array<MemberSchedulePdfDay | null> = [
+      ...Array.from({ length: leadingBlanks }, () => null),
+      ...inMonthDays,
+    ];
+    while (cells.length % 7 !== 0) cells.push(null);
+
+    const weeks: Array<Array<MemberSchedulePdfDay | null>> = [];
+    for (let i = 0; i < cells.length; i += 7) {
+      weeks.push(cells.slice(i, i + 7));
+    }
+
+    const colW = contentW / 7;
+    const body = weeks.map(week =>
+      week.map(item => {
+        if (!item) return '';
+        const headLine = String(item.dayNumber);
+        if (!item.shift) return `${headLine}\n—`;
+        const isAbs = isAbsenceShift(item.shift);
+        const sTime = item.startTime || item.shift.startTime || '';
+        const eTime = item.endTime || item.shift.endTime || '';
+        const compactHours =
+          !isAbs && sTime && eTime
+            ? sTime.endsWith(':00') && eTime.endsWith(':00')
+              ? `${sTime.slice(0, 2)}–${eTime.slice(0, 2)}`
+              : `${sTime.slice(0, 5)}–${eTime.slice(0, 5)}`
+            : '';
+        const lines = [headLine, item.shift.code];
+        if (compactHours) lines.push(compactHours);
+        if (item.extraHours && item.extraHours > 0) lines.push(`+${item.extraHours}h`);
+        return lines.join('\n');
+      })
+    );
+
+    autoTable(pdfDoc, {
+      startY: 52,
+      margin: { left: marginX, right: marginX },
+      head: [['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']],
+      body,
+      theme: 'grid',
+      styles: {
+        fontSize: 8.6,
+        cellPadding: 2.2,
+        halign: 'center',
+        valign: 'middle',
+        minCellHeight: 22,
+        lineColor: [203, 213, 225],
+        lineWidth: 0.25,
+        textColor: [30, 41, 59],
+      },
+      headStyles: {
+        fillColor: [0, 99, 86],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 8.5,
+        minCellHeight: 8.5,
+      },
+      columnStyles: {
+        0: { cellWidth: colW },
+        1: { cellWidth: colW },
+        2: { cellWidth: colW },
+        3: { cellWidth: colW },
+        4: { cellWidth: colW },
+        5: { cellWidth: colW },
+        6: { cellWidth: colW },
+      },
+      didParseCell: data => {
+        if (data.section === 'body') {
+          const item = weeks[data.row.index]?.[data.column.index];
+          if (!item) {
+            data.cell.styles.fillColor = [248, 250, 252];
+            return;
+          }
+          if (item.shift) {
+            const vis = getShiftVisualStyle(item.shift);
+            data.cell.styles.fillColor = hexToRgbArr(vis.bg);
+            data.cell.styles.textColor = hexToRgbArr(vis.text);
+            data.cell.styles.fontStyle = 'bold';
+          } else if (item.isWeekend) {
+            data.cell.styles.fillColor = [241, 245, 249];
+            data.cell.styles.textColor = [148, 163, 184];
+          }
+        }
+      },
+    });
+
+    afterTableY =
+      ((pdfDoc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 180) + 7;
+  } else {
+    const body = days.map(item => {
+      const dateStr = `${item.iso.slice(8, 10)}/${item.iso.slice(5, 7)}/${item.iso.slice(0, 4)}`;
+      if (!item.shift) {
+        return [item.dayFull, dateStr, '—', 'Sin asignar', '', item.note || ''];
+      }
+      const isAbs = isAbsenceShift(item.shift);
+      const horario = isAbs
+        ? '—'
+        : `${item.startTime || item.shift.startTime}–${item.endTime || item.shift.endTime}`;
+      const noteParts: string[] = [];
+      if (item.extraHours && item.extraHours > 0) noteParts.push(`+${item.extraHours}h extra`);
+      if (item.note) noteParts.push(item.note);
+      return [item.dayFull, dateStr, item.shift.code, item.shift.name, horario, noteParts.join(' · ')];
+    });
+
+    autoTable(pdfDoc, {
+      startY: 53,
+      margin: { left: marginX, right: marginX },
+      head: [['Día', 'Fecha', 'Código', 'Turno / Estado', 'Horario', 'Notas']],
+      body,
+      theme: 'grid',
+      styles: {
+        fontSize: 9.5,
+        cellPadding: 3.2,
+        valign: 'middle',
+        lineColor: [203, 213, 225],
+        lineWidth: 0.25,
+      },
+      headStyles: {
+        fillColor: [0, 99, 86],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 9.2,
+      },
+      columnStyles: {
+        0: { cellWidth: 26, fontStyle: 'bold' },
+        1: { cellWidth: 24, halign: 'center' },
+        2: { cellWidth: 19, halign: 'center', fontStyle: 'bold' },
+        3: { cellWidth: 50 },
+        4: { cellWidth: 28, halign: 'center' },
+        5: { cellWidth: contentW - 147 },
+      },
+      didParseCell: data => {
+        if (data.section === 'body' && data.column.index === 2) {
+          const item = days[data.row.index];
+          if (item?.shift) {
+            const vis = getShiftVisualStyle(item.shift);
+            data.cell.styles.fillColor = hexToRgbArr(vis.bg);
+            data.cell.styles.textColor = hexToRgbArr(vis.text);
+          }
+        }
+      },
+    });
+
+    afterTableY =
+      ((pdfDoc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 140) + 8;
+  }
+
+  // Legend / breakdown table
+  const usedList = Array.from(usedShiftsMap.values()).sort(
+    (a, b) => (a.shift.sortOrder || 0) - (b.shift.sortOrder || 0)
+  );
+  if (usedList.length > 0 && afterTableY < 252) {
+    pdfDoc.setFont('helvetica', 'bold');
+    pdfDoc.setFontSize(9.5);
+    pdfDoc.setTextColor(0, 77, 67);
+    pdfDoc.text('Resumen por turno / estado', marginX, afterTableY);
+
+    autoTable(pdfDoc, {
+      startY: afterTableY + 2.5,
+      margin: { left: marginX, right: marginX },
+      head: [['Código', 'Descripción', 'Horario', 'Días']],
+      body: usedList.map(u => [
+        u.shift.code,
+        u.shift.name,
+        isAbsenceShift(u.shift) ? '—' : `${u.shift.startTime}–${u.shift.endTime}`,
+        String(u.count),
+      ]),
+      theme: 'grid',
+      styles: { fontSize: 8.2, cellPadding: 2, valign: 'middle' },
+      headStyles: { fillColor: [237, 243, 241], textColor: [0, 77, 67], fontStyle: 'bold' },
+      columnStyles: {
+        0: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+        1: { cellWidth: contentW - 72 },
+        2: { cellWidth: 32, halign: 'center' },
+        3: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+      },
+      didParseCell: data => {
+        if (data.section === 'body' && data.column.index === 0) {
+          const item = usedList[data.row.index];
+          if (item?.shift) {
+            const vis = getShiftVisualStyle(item.shift);
+            data.cell.styles.fillColor = hexToRgbArr(vis.bg);
+            data.cell.styles.textColor = hexToRgbArr(vis.text);
+          }
+        }
+      },
+    });
+  }
+
+  // Footer
+  const genDate = new Date().toLocaleDateString('es-ES');
+  pdfDoc.setFont('helvetica', 'normal');
+  pdfDoc.setFontSize(7.5);
+  pdfDoc.setTextColor(100, 116, 139);
+  pdfDoc.text(
+    `Documento individual de turnos · Hotel Hacienda del Mar · Emitido el ${genDate}`,
+    pageW / 2,
+    289,
+    { align: 'center' }
+  );
+
+  const safeMember = member.name
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  const safePeriod = periodLabel
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+  pdfDoc.save(`turnos-${safeMember || 'persona'}-${safePeriod || period}.pdf`);
+}
+
 

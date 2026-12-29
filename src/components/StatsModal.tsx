@@ -35,6 +35,7 @@ interface StatsModalProps {
   allEntries: ScheduleEntry[];
   onChangePeriod: (period: StatsPeriod) => void;
   onSelectMember: (memberId: string) => void;
+  onOpenShareMember?: (memberId: string, period: 'mes' | 'semana') => void;
   onClose: () => void;
 }
 
@@ -51,6 +52,7 @@ export const StatsModal: React.FC<StatsModalProps> = ({
   allEntries,
   onChangePeriod,
   onSelectMember,
+  onOpenShareMember,
   onClose,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -253,6 +255,20 @@ export const StatsModal: React.FC<StatsModalProps> = ({
                 >
                   {copied ? '¡Copiado!' : 'Copiar resumen'}
                 </button>
+                {onOpenShareMember && member && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenShareMember(
+                        member.id,
+                        modal.period === 'semana' ? 'semana' : 'mes'
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-[#006356] hover:bg-[#004d43] text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Compartir turno
+                  </button>
+                )}
               </div>
             )}
           </div>

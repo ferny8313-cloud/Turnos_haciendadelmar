@@ -63,6 +63,7 @@ interface WeeklyGridProps {
   onOpenWeeksModal: (targetGroup: PlanTargetGroup) => void;
   onGenerateLocalRules: (targetGroup: PlanTargetGroup) => void;
   onOpenPlanMonth?: (initialGroup?: PlanTargetGroup) => void;
+  onOpenShareMember?: (memberId: string) => void;
   readOnly?: boolean;
 }
 
@@ -102,6 +103,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
   onOpenWeeksModal,
   onGenerateLocalRules,
   onOpenPlanMonth,
+  onOpenShareMember,
   readOnly = false,
 }) => {
   const [showQuickShift, setShowQuickShift] = useState(false);
@@ -969,6 +971,23 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                               <div className="text-[10px] text-[#006356]/80">Ver conteo</div>
                             )}
                           </button>
+                          {!sortMode && onOpenShareMember && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenShareMember(member.id)}
+                              title={`Compartir turno de ${member.name} (WhatsApp, PDF o enlace)`}
+                              aria-label={`Compartir turno de ${member.name}`}
+                              className="shrink-0 p-1 rounded border border-[#006356]/25 bg-white/85 hover:bg-[#006356] hover:text-white text-[#006356] transition-colors cursor-pointer"
+                            >
+                              <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                <circle cx="18" cy="5" r="3" />
+                                <circle cx="6" cy="12" r="3" />
+                                <circle cx="18" cy="19" r="3" />
+                                <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+                                <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+                              </svg>
+                            </button>
+                          )}
                         </div>
                       </td>
 

@@ -48,6 +48,7 @@ import { NightControlTab } from './components/NightControlTab';
 import { PublicTechScheduleView } from './components/PublicTechScheduleView';
 import { ScheduleToolbar } from './components/ScheduleToolbar';
 import { ShiftsTab } from './components/ShiftsTab';
+import { ShareMemberShiftModal } from './components/ShareMemberShiftModal';
 import { ShiftSwapModal } from './components/ShiftSwapModal';
 import { StatsModal } from './components/StatsModal';
 import { TeamTab } from './components/TeamTab';
@@ -445,6 +446,11 @@ function TurnosProApp() {
   const [monthPlanModalTeamId, setMonthPlanModalTeamId] = useState<string | null>(null);
   const [monthPlanModalInitialGroup, setMonthPlanModalInitialGroup] = useState<PlanTargetGroup | undefined>(undefined);
   const [statsModal, setStatsModal] = useState<StatsModalState | null>(null);
+  const [shareMemberModal, setShareMemberModal] = useState<{
+    teamId: string;
+    memberId: string;
+    initialPeriod: 'mes' | 'semana';
+  } | null>(null);
   const [allStatsEntries, setAllStatsEntries] = useState<ScheduleEntry[]>([]);
   const [clearModal, setClearModal] = useState<ClearModalState | null>(null);
   const [memberModal, setMemberModal] = useState<MemberModalState | null>(null);
@@ -5243,6 +5249,16 @@ function TurnosProApp() {
                 // ignore storage errors
               }
             }}
+            onOpenShareMember={
+              !isTechnicianOnly
+                ? mId =>
+                    setShareMemberModal({
+                      teamId: activeTeam.id,
+                      memberId: mId,
+                      initialPeriod: 'mes',
+                    })
+                : undefined
+            }
           />
         )}
 
@@ -5305,6 +5321,16 @@ function TurnosProApp() {
                     setCellPicker({ teamId: team.id, memberId: mId, dayIndex: dIdx })
                   }
                   onOpenMemberStats={mId => openStatsModal(team.id, mId)}
+                  onOpenShareMember={
+                    !isTechnicianOnly
+                      ? mId =>
+                          setShareMemberModal({
+                            teamId: team.id,
+                            memberId: mId,
+                            initialPeriod: 'semana',
+                          })
+                      : undefined
+                  }
                   onQuickAddMember={(n, r) => quickAddMember(team.id, n, r)}
                   onQuickAddShift={p => quickAddShift(team.id, p)}
                   onUpdateAiState={patch => updateAiState(team.id, patch)}
@@ -5389,6 +5415,16 @@ function TurnosProApp() {
                   onOpenAssignMemberMonth={mId =>
                     setAssignMemberMonthModal({ teamId: team.id, memberId: mId })
                   }
+                  onOpenShareMember={
+                    !isTechnicianOnly
+                      ? mId =>
+                          setShareMemberModal({
+                            teamId: team.id,
+                            memberId: mId,
+                            initialPeriod: 'mes',
+                          })
+                      : undefined
+                  }
                 />
               );
             })}
@@ -5455,6 +5491,13 @@ function TurnosProApp() {
             onEditMember={mId => setMemberModal({ teamId: activeTeam.id, memberId: mId })}
             onDeleteMember={mId => deleteMember(activeTeam.id, mId)}
             onOpenMemberStats={mId => openStatsModal(activeTeam.id, mId)}
+            onOpenShareMember={mId =>
+              setShareMemberModal({
+                teamId: activeTeam.id,
+                memberId: mId,
+                initialPeriod: 'mes',
+              })
+            }
             onMoveMemberOrder={(mId, delta, onlyActive) =>
               moveMemberOrder(activeTeam.id, mId, delta, onlyActive)
             }
@@ -5630,7 +5673,43 @@ function TurnosProApp() {
           onSelectMember={memberId =>
             setStatsModal(prev => (prev ? { ...prev, memberId } : prev))
           }
+          onOpenShareMember={
+            !isTechnicianOnly
+              ? (memberId, p) => {
+                  const tId = statsModal.teamId;
+                  setStatsModal(null);
+                  setShareMemberModal({
+                    teamId: tId,
+                    memberId,
+                    initialPeriod: p,
+                  });
+                }
+              : undefined
+          }
           onClose={() => setStatsModal(null)}
+        />
+      )}
+
+      {!isTechnicianOnly && shareMemberModal && displayWorkspaces[shareMemberModal.teamId] && (
+        <ShareMemberShiftModal
+          team={teams.find(t => t.id === shareMemberModal.teamId) || teams[0]}
+          ws={displayWorkspaces[shareMemberModal.teamId]}
+          initialMemberId={shareMemberModal.memberId}
+          initialPeriod={shareMemberModal.initialPeriod}
+          weekStart={weekStart}
+          weekId={weekId}
+          weekLabel={weekLabel}
+          monthLabel={monthLabel}
+          monthRows={monthRows}
+          teamMonthEntries={displayMonthEntries[shareMemberModal.teamId] || {}}
+          publicLinks={publicTechLinks}
+          canManageLinks={Boolean(user && !user.isLocalDemo && !isReadOnly && isAppOwner)}
+          onCreatePublicLink={
+            user && !user.isLocalDemo && !isReadOnly && isAppOwner
+              ? handleCreatePublicLink
+              : undefined
+          }
+          onClose={() => setShareMemberModal(null)}
         />
       )}
 
