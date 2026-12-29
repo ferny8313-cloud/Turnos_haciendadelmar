@@ -339,17 +339,19 @@ export const ScheduleToolbar: React.FC<ScheduleToolbarProps> = ({
             <button
               type="button"
               onClick={() => onChangeViewMode('all')}
-              className={`px-2.5 py-1 rounded whitespace-nowrap cursor-pointer ${
-                viewMode === 'all' ? 'bg-white font-semibold' : ''
+              className={`px-3 py-1 rounded whitespace-nowrap cursor-pointer font-semibold transition-colors ${
+                viewMode === 'all'
+                  ? 'bg-[#006356] text-white shadow-xs'
+                  : 'bg-amber-100 text-amber-950 border border-amber-300 hover:bg-amber-200'
               }`}
             >
-              Mapa completo ({teams.length})
+              Ver todo ({teams.length} equipos)
             </button>
             <button
               type="button"
               onClick={() => onChangeViewMode('single')}
               className={`px-2.5 py-1 rounded whitespace-nowrap cursor-pointer ${
-                viewMode === 'single' ? 'bg-white font-semibold' : ''
+                viewMode === 'single' ? 'bg-white font-semibold text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
               Solo {activeTeam?.name || ''}

@@ -104,11 +104,26 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
     new Set(activeMembers.map(m => String(m.role || '').trim()).filter(Boolean))
   ).sort((a, b) => a.localeCompare(b, 'es'));
   const hasUnassignedRole = activeMembers.some(m => !String(m.role || '').trim());
+  const ssttMembersCount = activeMembers.filter(m => !isPiscineroMember(m)).length;
+  const piscinaMembersCount = activeMembers.filter(m => isPiscineroMember(m)).length;
+  const hasBothGroups = ssttMembersCount > 0 && piscinaMembersCount > 0;
+
   const filteredMembers = activeMembers.filter(m => {
     if (roleFilter === 'all') return true;
+    if (roleFilter === '__sstt__') return !isPiscineroMember(m);
+    if (roleFilter === '__piscina__') return isPiscineroMember(m);
     if (roleFilter === '__none__') return !String(m.role || '').trim();
     return String(m.role || '').trim() === roleFilter;
   });
+
+  const activeFilterLabel =
+    roleFilter === '__sstt__'
+      ? 'Solo SSTT'
+      : roleFilter === '__piscina__'
+      ? 'Solo Piscina'
+      : roleFilter === '__none__'
+      ? 'Sin cargo'
+      : roleFilter;
   const roleSuggestions = Array.from(
     new Set([...COMMON_ROLE_SUGGESTIONS, ...ws.teamMembers.map(m => String(m.role || '').trim()).filter(Boolean)])
   );
@@ -332,11 +347,57 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                 Editar nombre
               </button>
             )}
-            <span className="text-xs text-slate-500">· {activeMembers.length} personas</span>
+            <span className="text-xs text-slate-500">
+              ·{' '}
+              {roleFilter === 'all'
+                ? `${activeMembers.length} personas`
+                : `Mostrando ${filteredMembers.length} de ${activeMembers.length} personas`}
+            </span>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {hasBothGroups && (
+            <div
+              className="inline-flex items-center p-0.5 rounded-lg bg-[#edf3f1] border border-[#006356]/25"
+              role="group"
+              aria-label="Filtrar grupo visible"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeRoleFilter('all')}
+                className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  roleFilter === 'all'
+                    ? 'bg-[#006356] text-white shadow-xs'
+                    : 'text-[#004d43] hover:bg-white/80'
+                }`}
+              >
+                SSTT + Piscina ({activeMembers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeRoleFilter('__sstt__')}
+                className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  roleFilter === '__sstt__'
+                    ? 'bg-[#006356] text-white shadow-xs'
+                    : 'text-[#004d43] hover:bg-white/80'
+                }`}
+              >
+                Solo SSTT ({ssttMembersCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeRoleFilter('__piscina__')}
+                className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  roleFilter === '__piscina__'
+                    ? 'bg-sky-700 text-white shadow-xs'
+                    : 'text-sky-900 hover:bg-white/80'
+                }`}
+              >
+                Solo Piscina ({piscinaMembersCount})
+              </button>
+            </div>
+          )}
           {distinctRoles.length > 0 && (
             <select
               value={roleFilter}
@@ -344,6 +405,12 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
               className="border border-[#d8e1de] rounded-lg px-2 py-1 text-xs bg-white text-slate-700"
             >
               <option value="all">Todos los cargos</option>
+              {hasBothGroups && (
+                <>
+                  <option value="__sstt__">Solo SSTT ({ssttMembersCount})</option>
+                  <option value="__piscina__">Solo Piscina ({piscinaMembersCount})</option>
+                </>
+              )}
               {distinctRoles.map(r => (
                 <option key={r} value={r}>
                   {r}
@@ -422,6 +489,21 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
           )}
         </div>
       </div>
+
+      {roleFilter !== 'all' && (
+        <div className="bg-amber-50 border-2 border-amber-300 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="text-amber-950 font-medium">
+            Vista filtrada: solo ves <strong>«{activeFilterLabel}»</strong> ({filteredMembers.length} de {activeMembers.length} personas).
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeRoleFilter('all')}
+            className="px-3.5 py-1.5 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white font-bold shadow-xs cursor-pointer shrink-0"
+          >
+            {hasBothGroups ? 'Ver SSTT + Piscina al completo' : 'Mostrar todo el equipo'}
+          </button>
+        </div>
+      )}
 
       <div className="bg-white border border-[#d8e1de] rounded-xl px-4 py-2.5 flex items-center gap-2 overflow-x-auto text-[11px]">
         <span className="text-slate-500 font-medium whitespace-nowrap">Ir a semana:</span>
