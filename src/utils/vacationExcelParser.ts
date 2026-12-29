@@ -1,6 +1,18 @@
+import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 import { AnnualVacationPlan, ShiftType, TeamMember } from '../types';
-import { FULL_MONTHS, isAbsenceShift, MONTHS, normalizeCodeKey, sortTeamMembers } from './dateAndShift';
+import {
+  DAYS,
+  FULL_MONTHS,
+  getShiftVisualStyle,
+  isAbsenceShift,
+  isApShift,
+  isItShift,
+  MONTHS,
+  normalizeCodeKey,
+  resolveMemberVacationAllowance,
+  sortTeamMembers,
+} from './dateAndShift';
 
 export interface ParsedExcelMemberDraft {
   rawKey: string;
@@ -401,7 +413,10 @@ function matchTeamMember(
     const ratio = hits / Math.max(mTokens.length, 1);
     const reverseRatio = hits / Math.max(rawTokens.size, 1);
     const score = ratio * 0.6 + reverseRatio * 0.4;
-    if (hits >= 1 && score > bestScore) {
+    // Prevent collapsing two distinct full names that only share one common first name or surname
+    // (e.g. "Julio Quintana" vs "Francisco Quintana"), while still allowing single-name / initial matches.
+    const enoughOverlap = hits >= 2 || mTokens.length === 1 || rawTokens.size === 1;
+    if (enoughOverlap && score > bestScore) {
       bestScore = score;
       bestMember = m;
     }
@@ -413,59 +428,77 @@ function matchTeamMember(
   return { memberId: null, confidence: 'none' };
 }
 
-function isLikelyPersonLabel(val: unknown): boolean {
+const MONTH_ONLY_OR_YEAR_RE =
+  /^(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|ene|feb|mar|abr|may|jun|jul|ago|sep|sept|oct|nov|dic)(\s+(de|del)?\s*\d{2,4})?$/;
+
+const STANDALONE_MONTH_NAME_RE =
+  /^(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)$/;
+
+const HEADER_SKIP_PREFIXES = [
+  'nombre',
+  'apellidos',
+  'trabajador',
+  'empleado',
+  'operario',
+  'persona',
+  'personal',
+  'categoria',
+  'puesto',
+  'cargo',
+  'seccion',
+  'total',
+  'suma',
+  'promedio',
+  'media',
+  'plantilla',
+  'vacaciones',
+  'descanso',
+  'liberados',
+  'baja',
+  'turno',
+  'observaciones',
+  'departamento',
+  'hotel',
+  'fecha',
+  'codigo',
+  'responsables',
+  'piscina',
+];
+
+function matchesKnownMemberExact(val: string, knownMembers?: TeamMember[]): boolean {
+  if (!knownMembers || knownMembers.length === 0) return false;
+  const n = normText(val);
+  if (!n) return false;
+  const commaParts = val.split(',').map(p => normText(p)).filter(Boolean);
+  const flipped = commaParts.length === 2 ? `${commaParts[1]} ${commaParts[0]}` : '';
+  return knownMembers.some(m => {
+    const mn = normText(m.name);
+    return mn === n || (Boolean(flipped) && mn === flipped);
+  });
+}
+
+function isLikelyPersonLabel(val: unknown, knownMembers?: TeamMember[]): boolean {
   const s = String(val ?? '').trim();
   if (!s || s.length < 3 || s.length > 75) return false;
   if (/^\d+$/.test(s)) return false;
+  if (!/[a-zA-Z]/.test(s)) return false;
+  // Never filter out an exact known team member name
+  if (matchesKnownMemberExact(s, knownMembers)) return true;
   const n = normText(s);
-  const skip = [
-    'nombre',
-    'apellidos',
-    'trabajador',
-    'empleado',
-    'operario',
-    'persona',
-    'personal',
-    'categoria',
-    'puesto',
-    'cargo',
-    'seccion',
-    'total',
-    'suma',
-    'promedio',
-    'media',
-    'plantilla',
-    'vacaciones',
-    'descanso',
-    'liberados',
-    'baja',
-    'turno',
-    'observaciones',
-    'departamento',
-    'hotel',
-    'fecha',
-    'codigo',
-    'responsables',
-    'piscina',
-    'enero',
-    'febrero',
-    'marzo',
-    'abril',
-    'mayo',
-    'junio',
-    'julio',
-    'agosto',
-    'septiembre',
-    'octubre',
-    'noviembre',
-    'diciembre',
-  ];
-  if (skip.some(k => n === k || n.startsWith(`${k} `))) return false;
-  return /[a-zA-Z]/.test(s);
+  if (!n) return false;
+  // Only reject pure month headers or month + year headers (e.g. "julio", "julio 2027", "ene-27"),
+  // NOT people whose first name is a month (e.g. "Julio Quintana", "Abril Gomez", "Mayo Ruiz").
+  if (MONTH_ONLY_OR_YEAR_RE.test(n)) return false;
+  if (HEADER_SKIP_PREFIXES.some(k => n === k || n.startsWith(`${k} `))) return false;
+  return true;
 }
 
-function extractNameAndEmpFromLeftCols(row: unknown[], maxCol: number): { rawName: string; rawEmp: string } {
-  const nameParts: string[] = [];
+function extractNameAndEmpFromLeftCols(
+  row: unknown[],
+  maxCol: number,
+  knownMembers?: TeamMember[]
+): { rawName: string; rawEmp: string } {
+  const candidateParts: string[] = [];
   let rawEmp = '';
   const limit = Math.max(1, maxCol);
   for (let c = 0; c < limit; c++) {
@@ -473,12 +506,33 @@ function extractNameAndEmpFromLeftCols(row: unknown[], maxCol: number): { rawNam
     if (!val) continue;
     if (/^\d{3,10}$/.test(val) && !rawEmp) {
       rawEmp = val;
-    } else if (isLikelyPersonLabel(val)) {
-      nameParts.push(val);
+      continue;
+    }
+    if (/^\d+$/.test(val) || !/[a-zA-Z]/.test(val)) continue;
+    const n = normText(val);
+    if (!n) continue;
+    // Allow standalone month name (e.g. "Julio" in col 0, "Quintana" in col 1) as a combinable part,
+    // while rejecting month+year headers ("julio 2027", "ene-27") and table header labels.
+    if (STANDALONE_MONTH_NAME_RE.test(n)) {
+      candidateParts.push(val);
+      continue;
+    }
+    if (isLikelyPersonLabel(val, knownMembers)) {
+      candidateParts.push(val);
     }
   }
-  const combined = nameParts.length >= 2 ? nameParts.slice(0, 2).join(' ') : nameParts[0] || '';
-  return { rawName: combined, rawEmp };
+  const nonMonthParts = candidateParts.filter(p => !STANDALONE_MONTH_NAME_RE.test(normText(p)));
+  // If we have a standalone month name (like "Julio") AND another non-month part (like "Quintana"), combine them.
+  if (candidateParts.length >= 2) {
+    const exactSingle = candidateParts.find(p => matchesKnownMemberExact(p, knownMembers));
+    if (exactSingle) return { rawName: exactSingle, rawEmp };
+    const combined = candidateParts.slice(0, 2).join(' ');
+    if (isLikelyPersonLabel(combined, knownMembers)) {
+      return { rawName: combined, rawEmp };
+    }
+  }
+  const firstValid = nonMonthParts.find(p => isLikelyPersonLabel(p, knownMembers)) || '';
+  return { rawName: firstValid, rawEmp };
 }
 
 export function parseVacationExcelFile(
@@ -826,7 +880,7 @@ export function parseVacationExcelFile(
 
         for (let r = headerRow + 1; r < nextHeaderRow; r++) {
           const row = grid[r] || [];
-          const { rawName, rawEmp } = extractNameAndEmpFromLeftCols(row, firstDateCol);
+          const { rawName, rawEmp } = extractNameAndEmpFromLeftCols(row, firstDateCol, sortedMembers);
           if (!rawName && !rawEmp) continue;
 
           for (let idx = 0; idx < dateCols.length; idx++) {
@@ -873,7 +927,7 @@ export function parseVacationExcelFile(
       const row = grid[r] || [];
       const empCols: Array<{ col: number; name: string }> = [];
       row.forEach((cell, cIdx) => {
-        if (isLikelyPersonLabel(cell)) {
+        if (isLikelyPersonLabel(cell, sortedMembers)) {
           empCols.push({ col: cIdx, name: String(cell).trim() });
         }
       });
@@ -931,7 +985,7 @@ export function parseVacationExcelFile(
 
         for (let rr = r + 1; rr < grid.length; rr++) {
           const dRow = grid[rr] || [];
-          const { rawName, rawEmp } = extractNameAndEmpFromLeftCols(dRow, firstMonthCol);
+          const { rawName, rawEmp } = extractNameAndEmpFromLeftCols(dRow, firstMonthCol, sortedMembers);
           if (!rawName && !rawEmp) continue;
 
           monthCols.forEach(({ col, month1 }) => {
@@ -1109,49 +1163,502 @@ function buildDepartmentMatrixSheet(
   return ws;
 }
 
-export function downloadCombinedVacationExcel(
+function toArgb(hex: string, fallback = 'FF006356'): string {
+  const clean = String(hex || '').replace('#', '').trim();
+  if (clean.length === 6 && /^[0-9a-fA-F]{6}$/.test(clean)) {
+    return `FF${clean.toUpperCase()}`;
+  }
+  return fallback;
+}
+
+const THIN_BORDER_SLATE: Partial<ExcelJS.Borders> = {
+  top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+};
+
+const THIN_BORDER_DARK: Partial<ExcelJS.Borders> = {
+  top: { style: 'thin', color: { argb: 'FF004D43' } },
+  bottom: { style: 'thin', color: { argb: 'FF004D43' } },
+  left: { style: 'thin', color: { argb: 'FF004D43' } },
+  right: { style: 'thin', color: { argb: 'FF004D43' } },
+};
+
+function getColLetter(col1: number): string {
+  let temp = col1;
+  let letter = '';
+  while (temp > 0) {
+    const rem = (temp - 1) % 26;
+    letter = String.fromCharCode(65 + rem) + letter;
+    temp = Math.floor((temp - 1) / 26);
+  }
+  return letter;
+}
+
+function buildStyledDepartmentSheet(
+  wb: ExcelJS.Workbook,
+  sheetName: string,
+  title: string,
+  year: number,
+  members: TeamMember[],
+  plansByMember: Map<string, AnnualVacationPlan>,
+  shiftMap: Map<string, ShiftType>,
+  holidaySet: Set<string>
+): ExcelJS.Worksheet {
+  const ws = wb.addWorksheet(sheetName, {
+    views: [{ state: 'frozen', xSplit: 1, ySplit: 2 }],
+    pageSetup: {
+      orientation: 'landscape',
+      paperSize: 9, // A4
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      margins: { left: 0.25, right: 0.25, top: 0.35, bottom: 0.35, header: 0.15, footer: 0.15 },
+    },
+  });
+
+  // Total columns: 1 (Nombre/Mes) + 31 (días 1..31) + 2 (V, Tot) = 34
+  ws.getColumn(1).width = 27;
+  for (let d = 1; d <= 31; d++) ws.getColumn(1 + d).width = 4.1;
+  ws.getColumn(33).width = 5.5;
+  ws.getColumn(34).width = 6;
+
+  // Title banner
+  ws.mergeCells(1, 1, 1, 34);
+  const titleCell = ws.getCell(1, 1);
+  titleCell.value = title;
+  titleCell.font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF006356' } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+  ws.getRow(1).height = 26;
+
+  ws.mergeCells(2, 1, 2, 34);
+  const subCell = ws.getCell(2, 1);
+  subCell.value = `Hotel Hacienda del Mar · Meliá Collection · Plan Anual ${year} (festivos locales en azul claro)`;
+  subCell.font = { italic: true, size: 9, color: { argb: 'FF004D43' } };
+  subCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDF3F1' } };
+  subCell.alignment = { vertical: 'middle', horizontal: 'center' };
+  ws.getRow(2).height = 17;
+
+  const yy = String(year).slice(-2);
+  let curRow = 4;
+  const usedAbsenceShifts = new Map<string, ShiftType>();
+
+  for (let m0 = 0; m0 < 12; m0++) {
+    const monthLabel = `${MONTHS[m0]}-${yy}`;
+    const daysInMonth = new Date(year, m0 + 1, 0).getDate();
+
+    // Weekday initials row
+    const wkRow = ws.getRow(curRow);
+    wkRow.height = 14;
+    const wkLabel = wkRow.getCell(1);
+    wkLabel.value = FULL_MONTHS[m0].toUpperCase();
+    wkLabel.font = { bold: true, size: 8.5, color: { argb: 'FF004D43' } };
+    wkLabel.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDF3F1' } };
+    wkLabel.alignment = { vertical: 'middle', horizontal: 'left' };
+    wkLabel.border = THIN_BORDER_SLATE;
+
+    // Day numbers header row
+    const hdrRow = ws.getRow(curRow + 1);
+    hdrRow.height = 18;
+    const mHdr = hdrRow.getCell(1);
+    mHdr.value = monthLabel;
+    mHdr.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+    mHdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF006356' } };
+    mHdr.alignment = { vertical: 'middle', horizontal: 'left' };
+    mHdr.border = THIN_BORDER_DARK;
+
+    for (let d = 1; d <= 31; d++) {
+      const col = 1 + d;
+      const iso = toIsoDateYmd(year, m0 + 1, d);
+      const wkCell = wkRow.getCell(col);
+      const dCell = hdrRow.getCell(col);
+      if (!iso || d > daysInMonth) {
+        wkCell.value = '';
+        wkCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        wkCell.border = THIN_BORDER_SLATE;
+        dCell.value = '';
+        dCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        dCell.border = THIN_BORDER_SLATE;
+        continue;
+      }
+      const dt = new Date(year, m0, d);
+      const dIdx = (dt.getDay() + 6) % 7;
+      const isWknd = dIdx >= 5;
+      const isHol = holidaySet.has(iso);
+
+      wkCell.value = DAYS[dIdx].short.slice(0, 1);
+      wkCell.font = {
+        bold: isWknd || isHol,
+        size: 8,
+        color: { argb: isHol ? 'FF0E7490' : isWknd ? 'FFF4D26A' : 'FF475569' },
+      };
+      wkCell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: isHol ? 'FFCFFAFE' : isWknd ? 'FF004D43' : 'FFF1F5F9' },
+      };
+      wkCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      wkCell.border = THIN_BORDER_SLATE;
+
+      dCell.value = d;
+      dCell.font = {
+        bold: true,
+        size: 9,
+        color: { argb: isHol ? 'FF0E7490' : isWknd ? 'FFF4D26A' : 'FFFFFFFF' },
+      };
+      dCell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: isHol ? 'FFCFFAFE' : isWknd ? 'FF004D43' : 'FF006356' },
+      };
+      dCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      dCell.border = THIN_BORDER_DARK;
+    }
+
+    // Summary header cols
+    const vWk = wkRow.getCell(33);
+    vWk.value = 'Mes';
+    vWk.font = { bold: true, size: 7.5, color: { argb: 'FF475569' } };
+    vWk.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+    vWk.alignment = { vertical: 'middle', horizontal: 'center' };
+    vWk.border = THIN_BORDER_SLATE;
+
+    const totWk = wkRow.getCell(34);
+    totWk.value = 'Mes';
+    totWk.font = { bold: true, size: 7.5, color: { argb: 'FF475569' } };
+    totWk.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+    totWk.alignment = { vertical: 'middle', horizontal: 'center' };
+    totWk.border = THIN_BORDER_SLATE;
+
+    const vHdr = hdrRow.getCell(33);
+    vHdr.value = 'V';
+    vHdr.font = { bold: true, size: 9, color: { argb: 'FF581C87' } };
+    vHdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE9D5FF' } };
+    vHdr.alignment = { vertical: 'middle', horizontal: 'center' };
+    vHdr.border = THIN_BORDER_DARK;
+
+    const totHdr = hdrRow.getCell(34);
+    totHdr.value = 'Tot';
+    totHdr.font = { bold: true, size: 9, color: { argb: 'FFFFFFFF' } };
+    totHdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF004D43' } };
+    totHdr.alignment = { vertical: 'middle', horizontal: 'center' };
+    totHdr.border = THIN_BORDER_DARK;
+
+    curRow += 2;
+
+    // Member rows
+    members.forEach((member, mIdx) => {
+      const planDays = plansByMember.get(member.id)?.days || {};
+      const row = ws.getRow(curRow);
+      row.height = 17;
+
+      const nameCell = row.getCell(1);
+      nameCell.value = member.name.toUpperCase();
+      nameCell.font = { bold: true, size: 9, color: { argb: 'FF0F172A' } };
+      nameCell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: mIdx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF' },
+      };
+      nameCell.alignment = { vertical: 'middle', horizontal: 'left' };
+      nameCell.border = THIN_BORDER_SLATE;
+
+      for (let d = 1; d <= 31; d++) {
+        const col = 1 + d;
+        const cell = row.getCell(col);
+        const iso = toIsoDateYmd(year, m0 + 1, d);
+        if (!iso || d > daysInMonth) {
+          cell.value = '';
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+          cell.border = THIN_BORDER_SLATE;
+          continue;
+        }
+        const dt = new Date(year, m0, d);
+        const dIdx = (dt.getDay() + 6) % 7;
+        const isWknd = dIdx >= 5;
+        const isHol = holidaySet.has(iso);
+
+        const sId = planDays[iso];
+        if (!sId) {
+          cell.value = '';
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: isHol ? 'FFECFEFF' : isWknd ? 'FFF1F5F9' : mIdx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF' },
+          };
+          cell.border = THIN_BORDER_SLATE;
+          continue;
+        }
+
+        const sh = shiftMap.get(sId);
+        const code = sh?.code || 'V';
+        if (sh) usedAbsenceShifts.set(sh.id, sh);
+        const vis = sh ? getShiftVisualStyle(sh) : { bg: '#D8B4FE', text: '#581C87', border: '#A855F7' };
+        cell.value = code;
+        cell.font = { bold: true, size: code.length > 2 ? 7.5 : 9, color: { argb: toArgb(vis.text, 'FF1E293B') } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(vis.bg, 'FFD8B4FE') } };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        cell.border = {
+          top: { style: 'thin', color: { argb: toArgb(vis.border, 'FFCBD5E1') } },
+          bottom: { style: 'thin', color: { argb: toArgb(vis.border, 'FFCBD5E1') } },
+          left: { style: 'thin', color: { argb: toArgb(vis.border, 'FFCBD5E1') } },
+          right: { style: 'thin', color: { argb: toArgb(vis.border, 'FFCBD5E1') } },
+        };
+      }
+
+      const startCol = getColLetter(2);
+      const endCol = getColLetter(32);
+      const vacColCell = row.getCell(33);
+      vacColCell.value = { formula: `COUNTIF(${startCol}${curRow}:${endCol}${curRow},"V")+COUNTIF(${startCol}${curRow}:${endCol}${curRow},"VAC")` };
+      vacColCell.font = { bold: true, size: 9, color: { argb: 'FF581C87' } };
+      vacColCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFAF5FF' } };
+      vacColCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      vacColCell.border = THIN_BORDER_SLATE;
+      vacColCell.numFmt = '0;;""';
+
+      const totColCell = row.getCell(34);
+      totColCell.value = { formula: `COUNTA(${startCol}${curRow}:${endCol}${curRow})` };
+      totColCell.font = { bold: true, size: 9, color: { argb: 'FF004D43' } };
+      totColCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDF3F1' } };
+      totColCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      totColCell.border = THIN_BORDER_SLATE;
+      totColCell.numFmt = '0;;""';
+
+      curRow += 1;
+    });
+
+    curRow += 1; // Spacer row between months
+  }
+
+  // Legend below December
+  const legendList = Array.from(usedAbsenceShifts.values()).sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  if (legendList.length > 0) {
+    curRow += 1;
+    const legTitle = ws.getCell(curRow, 1);
+    legTitle.value = 'LEYENDA DE CÓDIGOS';
+    legTitle.font = { bold: true, size: 9, color: { argb: 'FF004D43' } };
+    curRow += 1;
+    legendList.forEach(sh => {
+      const vis = getShiftVisualStyle(sh);
+      const cell = ws.getCell(curRow, 1);
+      cell.value = `${sh.code} — ${sh.name}`;
+      cell.font = { bold: true, size: 9, color: { argb: toArgb(vis.text, 'FF1E293B') } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(vis.bg, 'FFF1F5F9') } };
+      cell.border = {
+        top: { style: 'thin', color: { argb: toArgb(vis.border, 'FFCBD5E1') } },
+        bottom: { style: 'thin', color: { argb: toArgb(vis.border, 'FFCBD5E1') } },
+        left: { style: 'thin', color: { argb: toArgb(vis.border, 'FFCBD5E1') } },
+        right: { style: 'thin', color: { argb: toArgb(vis.border, 'FFCBD5E1') } },
+      };
+      curRow += 1;
+    });
+  }
+
+  return ws;
+}
+
+export async function downloadCombinedVacationExcel(
   year: number,
   teamMembers: TeamMember[],
   shiftTypes: ShiftType[],
-  plansForYear: Map<string, AnnualVacationPlan>
-) {
-  const wb = XLSX.utils.book_new();
+  plansForYear: Map<string, AnnualVacationPlan>,
+  holidayDates: string[] = []
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'TurnosPro';
+  wb.created = new Date();
+
   const sorted = sortTeamMembers(teamMembers.filter(m => m.active));
   const shiftMap = new Map(shiftTypes.map(s => [s.id, s]));
+  const holidaySet = new Set(holidayDates);
 
-  // Sheet 1: Tramos unificados (todas las hojas combinadas)
-  const tramosAoa: unknown[][] = [
-    [`VACACIONES COMBINADAS ${year} · TODA LA PLANTILLA`, '', '', '', ''],
-    ['Nº Empleado', 'Nombre y Apellidos', 'Departamento / Puesto', 'Fecha Inicio', 'Fecha Fin', 'Código'],
+  const isVacShift = (sh?: ShiftType, sId?: string) =>
+    sId === 'estado_vacaciones' ||
+    normalizeCodeKey(sh?.code || '') === 'V' ||
+    normalizeCodeKey(sh?.code || '') === 'VAC' ||
+    normText(sh?.name).includes('vacacion');
+
+  // Group into SSTT, Jefes SSTT, PISCINEROS (same sheets as user's original workbook!)
+  const jefes = sorted.filter(m => normText(m.role).includes('responsable') || normText(m.role).includes('jefe'));
+  const piscineros = sorted.filter(m => normText(m.role).includes('piscin'));
+  const sstt = sorted.filter(m => !jefes.includes(m) && !piscineros.includes(m));
+
+  // Add the department sheets first (exact same order & layout as original model)
+  if (sstt.length > 0) {
+    buildStyledDepartmentSheet(wb, 'SSTT', `VACACIONES SSTT ${year}`, year, sstt, plansForYear, shiftMap, holidaySet);
+  }
+  if (jefes.length > 0) {
+    buildStyledDepartmentSheet(wb, 'Jefes SSTT', `VACACIONES JEFES SSTT ${year}`, year, jefes, plansForYear, shiftMap, holidaySet);
+  }
+  if (piscineros.length > 0) {
+    buildStyledDepartmentSheet(wb, 'PISCINEROS', `VACACIONES PISCINEROS ${year}`, year, piscineros, plansForYear, shiftMap, holidaySet);
+  }
+
+  // Summary sheet with totals + exact date ranges
+  const sumWs = wb.addWorksheet(`Resumen_${year}`, {
+    views: [{ state: 'frozen', ySplit: 3 }],
+    pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+  sumWs.columns = [
+    { width: 13 }, // Nº Emp
+    { width: 28 }, // Nombre
+    { width: 26 }, // Puesto
+    { width: 9 },  // Bolsa
+    { width: 9 },  // Fest IT
+    { width: 10 }, // Ajustada
+    { width: 9 },  // V disfr.
+    { width: 10 }, // Restantes
+    { width: 8 },  // IT
+    { width: 8 },  // AP
+    { width: 8 },  // P
+    { width: 8 },  // SFD
+    { width: 14 }, // Inicio
+    { width: 14 }, // Fin
+    { width: 10 }, // Código
   ];
+
+  sumWs.mergeCells(1, 1, 1, 15);
+  const stTitle = sumWs.getCell(1, 1);
+  stTitle.value = `RESUMEN ANUAL DE VACACIONES Y AUSENCIAS ${year} · TODA LA PLANTILLA`;
+  stTitle.font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
+  stTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF006356' } };
+  stTitle.alignment = { vertical: 'middle', horizontal: 'center' };
+  sumWs.getRow(1).height = 24;
+
+  const sumHeaders = [
+    'Nº Emp.', 'Nombre y Apellidos', 'Departamento / Puesto',
+    'Bolsa V', 'Fest. IT', 'Ajustada', 'V Plan.', 'Restan V',
+    'IT', 'AP', 'P', 'SFD', '—', '—', '—',
+  ];
+  const hdr = sumWs.getRow(3);
+  hdr.height = 20;
+  sumHeaders.slice(0, 12).forEach((h, i) => {
+    const c = hdr.getCell(i + 1);
+    c.value = h;
+    c.font = { bold: true, size: 9.5, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF004D43' } };
+    c.alignment = { vertical: 'middle', horizontal: i <= 2 ? 'left' : 'center' };
+    c.border = THIN_BORDER_DARK;
+  });
+
+  let sr = 4;
+  sorted.forEach((member, idx) => {
+    const daysMap = plansForYear.get(member.id)?.days || {};
+    let vCount = 0;
+    let itCount = 0;
+    let itHolidayCount = 0;
+    let apCount = 0;
+    let pCount = 0;
+    let sfdCount = 0;
+
+    Object.entries(daysMap).forEach(([iso, sId]) => {
+      if (Number(iso.slice(0, 4)) !== year) return;
+      const sh = shiftMap.get(sId);
+      const codeUp = normalizeCodeKey(sh?.code || '');
+      if (isVacShift(sh, sId)) vCount += 1;
+      else if (isItShift(sh || { id: sId, code: '', name: '' })) {
+        itCount += 1;
+        if (holidaySet.has(iso)) itHolidayCount += 1;
+      } else if (isApShift(sh || { id: sId, code: '', name: '' })) apCount += 1;
+      else if (sId === 'estado_asuntos' || codeUp === 'P') pCount += 1;
+      else if (sId === 'estado_sfd' || codeUp === 'SFD' || codeUp === 'SDF') sfdCount += 1;
+    });
+
+    const baseAllowance = resolveMemberVacationAllowance(member);
+    const adjusted = Math.max(0, baseAllowance - itHolidayCount);
+    const remaining = adjusted - vCount;
+
+    const r = sumWs.getRow(sr);
+    const vals = [
+      member.employeeNumber || '',
+      member.name,
+      member.role || '',
+      baseAllowance,
+      itHolidayCount > 0 ? -itHolidayCount : 0,
+      adjusted,
+      vCount,
+      remaining,
+      itCount,
+      apCount,
+      pCount,
+      sfdCount,
+    ];
+    vals.forEach((v, i) => {
+      const c = r.getCell(i + 1);
+      c.value = v;
+      c.font = {
+        size: 9.5,
+        bold: i === 1 || i === 5 || i === 7,
+        color: {
+          argb:
+            i === 7 && remaining < 0
+              ? 'FFDC2626'
+              : i === 4 && itHolidayCount > 0
+              ? 'FF0E7490'
+              : 'FF1E293B',
+        },
+      };
+      c.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF' },
+      };
+      c.alignment = { vertical: 'middle', horizontal: i <= 2 ? 'left' : 'center' };
+      c.border = THIN_BORDER_SLATE;
+      if (i >= 4 && i !== 5 && i !== 7) c.numFmt = '0;;""';
+    });
+    sr += 1;
+  });
+
+  // Detailed date ranges table below summary
+  sr += 2;
+  const rngTitle = sumWs.getCell(sr, 1);
+  sumWs.mergeCells(sr, 1, sr, 6);
+  rngTitle.value = `TRAMOS DETALLADOS DE AUSENCIAS ${year}`;
+  rngTitle.font = { bold: true, size: 10, color: { argb: 'FF004D43' } };
+  rngTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDF3F1' } };
+  sr += 1;
+
+  const rngHeaders = ['Nº Emp.', 'Nombre y Apellidos', 'Departamento / Puesto', 'Fecha Inicio', 'Fecha Fin', 'Código'];
+  const rngHdrRow = sumWs.getRow(sr);
+  rngHeaders.forEach((h, i) => {
+    const c = rngHdrRow.getCell(i + 1);
+    c.value = h;
+    c.font = { bold: true, size: 9.5, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF006356' } };
+    c.border = THIN_BORDER_DARK;
+  });
+  sr += 1;
 
   sorted.forEach(member => {
     const daysMap = plansForYear.get(member.id)?.days || {};
     const dates = Object.keys(daysMap)
       .filter(iso => Number(iso.slice(0, 4)) === year)
       .sort();
-
-    if (dates.length === 0) {
-      tramosAoa.push([member.employeeNumber || '', member.name, member.role || '', '', '', '']);
-      return;
-    }
+    if (dates.length === 0) return;
 
     let grpStart = dates[0];
     let grpEnd = dates[0];
     let grpShiftId = daysMap[dates[0]];
-
     const pushGrp = () => {
       const sh = shiftMap.get(grpShiftId);
+      const vis = sh ? getShiftVisualStyle(sh) : { bg: '#D8B4FE', text: '#581C87', border: '#A855F7' };
       const [sy, sm, sd] = grpStart.split('-');
       const [ey, em, ed] = grpEnd.split('-');
-      tramosAoa.push([
-        member.employeeNumber || '',
-        member.name,
-        member.role || '',
-        `${sd}/${sm}/${sy}`,
-        `${ed}/${em}/${ey}`,
-        sh?.code || 'V',
-      ]);
+      const r = sumWs.getRow(sr);
+      [member.employeeNumber || '', member.name, member.role || '', `${sd}/${sm}/${sy}`, `${ed}/${em}/${ey}`, sh?.code || 'V'].forEach((val, i) => {
+        const c = r.getCell(i + 1);
+        c.value = val;
+        c.font = { size: 9, bold: i === 5, color: { argb: i === 5 ? toArgb(vis.text) : 'FF1E293B' } };
+        if (i === 5) {
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(vis.bg) } };
+        }
+        c.alignment = { vertical: 'middle', horizontal: i >= 3 ? 'center' : 'left' };
+        c.border = THIN_BORDER_SLATE;
+      });
+      sr += 1;
     };
 
     for (let i = 1; i < dates.length; i++) {
@@ -1169,36 +1676,16 @@ export function downloadCombinedVacationExcel(
     pushGrp();
   });
 
-  const wsTramos = XLSX.utils.aoa_to_sheet(tramosAoa);
-  wsTramos['!cols'] = [{ wch: 13 }, { wch: 26 }, { wch: 26 }, { wch: 15 }, { wch: 15 }, { wch: 10 }];
-  XLSX.utils.book_append_sheet(wb, wsTramos, `Resumen_${year}`);
-
-  // Group into SSTT, Jefes SSTT, PISCINEROS (same sheets as user's workbook)
-  const jefes = sorted.filter(m => normText(m.role).includes('responsable') || normText(m.role).includes('jefe'));
-  const piscineros = sorted.filter(m => normText(m.role).includes('piscin'));
-  const sstt = sorted.filter(m => !jefes.includes(m) && !piscineros.includes(m));
-
-  if (sstt.length > 0) {
-    XLSX.utils.book_append_sheet(
-      wb,
-      buildDepartmentMatrixSheet(`VACACIONES SSTT ${year}`, year, sstt, plansForYear, shiftMap),
-      'SSTT'
-    );
-  }
-  if (jefes.length > 0) {
-    XLSX.utils.book_append_sheet(
-      wb,
-      buildDepartmentMatrixSheet(`VACACIONES JEFES SSTT ${year}`, year, jefes, plansForYear, shiftMap),
-      'Jefes SSTT'
-    );
-  }
-  if (piscineros.length > 0) {
-    XLSX.utils.book_append_sheet(
-      wb,
-      buildDepartmentMatrixSheet(`VACACIONES PISCINEROS ${year}`, year, piscineros, plansForYear, shiftMap),
-      'PISCINEROS'
-    );
-  }
-
-  XLSX.writeFile(wb, `Vacaciones_Combinado_${year}.xlsx`);
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Vacaciones_${year}_Modelo.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

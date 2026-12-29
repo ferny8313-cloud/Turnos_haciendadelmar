@@ -194,7 +194,7 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
 
       const nextMemberMap: Record<string, string> = {};
       combinedRes.rows.forEach(r => {
-        nextMemberMap[r.rowKey] = r.matchedMemberId || '__CREATE__';
+        nextMemberMap[r.rowKey] = r.matchedMemberId || '__SKIP__';
       });
       setMemberMapping(nextMemberMap);
 
@@ -223,7 +223,7 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
 
     const nextMemberMap: Record<string, string> = {};
     res.rows.forEach(r => {
-      nextMemberMap[r.rowKey] = r.matchedMemberId || '__CREATE__';
+      nextMemberMap[r.rowKey] = r.matchedMemberId || '__SKIP__';
     });
     setMemberMapping(nextMemberMap);
 
@@ -573,6 +573,14 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
                     <span className="text-[11px] text-slate-600">
                       {summary.entriesCount} turnos listos para cargar
                       {summary.newPeopleCount > 0 ? ` · ${summary.newPeopleCount} persona(s) nueva(s)` : ''}
+                      {(() => {
+                        const skipped = parsed.rows.filter(
+                          r => (memberMapping[r.rowKey] || '__SKIP__') === '__SKIP__'
+                        ).length;
+                        return skipped > 0
+                          ? ` · ${skipped} omitida(s) (no se añaden a tu plantilla)`
+                          : '';
+                      })()}
                     </span>
                   </div>
                   <div className="divide-y divide-slate-100 max-h-[260px] overflow-y-auto">
@@ -591,7 +599,7 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
                                 ? ' · Coincidencia exacta'
                                 : r.confidence === 'fuzzy'
                                 ? ' · Coincidencia sugerida'
-                                : ' · Sin coincidencia'}
+                                : ' · No está en tu plantilla (omitida)'}
                             </div>
                           </div>
                           <select
@@ -601,8 +609,8 @@ export const ImportExcelScheduleModal: React.FC<ImportExcelScheduleModalProps> =
                             }
                             className="w-full sm:w-64 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                           >
+                            <option value="__SKIP__">Omitir (no añadir a la plantilla)</option>
                             <option value="__CREATE__">+ Crear persona nueva ({r.rawName})</option>
-                            <option value="__SKIP__">Omitir esta fila</option>
                             {sortedMembers.map(m => (
                               <option key={m.id} value={m.id}>
                                 {m.name}{m.role ? ` · ${m.role}` : ''}{!m.active ? ' (inactivo)' : ''}

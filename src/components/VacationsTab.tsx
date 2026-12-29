@@ -159,6 +159,7 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
   const [manualStart, setManualStart] = useState<string>(`${year}-07-01`);
   const [manualEnd, setManualEnd] = useState<string>(`${year}-07-15`);
   const [manualBusy, setManualBusy] = useState(false);
+  const [exportingCombined, setExportingCombined] = useState(false);
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
 
   const plansForYear = useMemo(() => {
@@ -407,11 +408,31 @@ export const VacationsTab: React.FC<VacationsTabProps> = ({
 
           <button
             type="button"
-            onClick={() => downloadCombinedVacationExcel(year, ws.teamMembers, ws.shiftTypes, plansForYear)}
-            className="px-3 py-2 text-xs font-semibold border border-[#d6b358] bg-[#fef9e7] text-[#7a5400] rounded-lg hover:bg-[#fdf2cc] cursor-pointer"
-            title="Descarga un Excel limpio con todas las hojas combinadas (Resumen, SSTT, Jefes SSTT y Piscineros)"
+            disabled={exportingCombined}
+            onClick={async () => {
+              setExportingCombined(true);
+              try {
+                const holDates = loadHolidaysForTeamYear(team.id, year).holidays.map(h => h.date);
+                await downloadCombinedVacationExcel(
+                  year,
+                  ws.teamMembers,
+                  ws.shiftTypes,
+                  plansForYear,
+                  holDates
+                );
+              } catch (err) {
+                setStatusBanner({
+                  type: 'err',
+                  text: (err as Error).message || 'No se pudo exportar el Excel de vacaciones.',
+                });
+              } finally {
+                setExportingCombined(false);
+              }
+            }}
+            className="px-3 py-2 text-xs font-semibold border border-[#d6b358] bg-[#fef9e7] text-[#7a5400] rounded-lg hover:bg-[#fdf2cc] disabled:opacity-50 cursor-pointer"
+            title="Descarga el Excel con tu modelo (hojas SSTT, Jefes SSTT y PISCINEROS mes a mes, colores, festivos y Resumen anual)"
           >
-            Exportar Excel combinado (.xlsx)
+            {exportingCombined ? 'Generando Excel...' : 'Exportar Excel modelo (.xlsx)'}
           </button>
 
           {!readOnly && (

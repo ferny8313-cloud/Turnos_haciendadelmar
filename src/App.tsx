@@ -139,7 +139,15 @@ import {
   weekIdFromMonday,
 } from './utils/dateAndShift';
 import { buildJanuary2027Entries, JANUARY_2027_WEEKS } from './utils/january2027Preset';
-import { callScheduleApi, LockedAbsenceInput, PreviousWeekContext } from './utils/localPlanner';
+import {
+  callScheduleApi,
+  LockedAbsenceInput,
+  LockedExistingEntry,
+  MemberEquityStats,
+  PreviousWeekContext,
+} from './utils/localPlanner';
+import { classifyShiftPeriod } from './utils/dateAndShift';
+import { RosterDiffResult } from './utils/rosterExcel';
 import { exportSchedulePdf } from './utils/pdfExport';
 import {
   buildViewerInviteId,
@@ -3079,6 +3087,241 @@ function TurnosProApp() {
     }
   };
 
+  const inspectDecJanRoster = async (teamId: string) => {
+    const ws = workspaces[teamId];
+    const allMembers = sortTeamMembers(ws?.teamMembers || []);
+    const activeMembers = allMembers.filter(m => m.active);
+    if (!ws || !user) {
+      return { keepMembers: activeMembers, extraActiveMembers: [], hasDecJanData: false };
+    }
+
+    const targetSchedules = ws.schedules.filter(
+      s => s.weekStart >= '2026-11-23' && s.weekStart <= '2027-01-31'
+    );
+    const activeInDecJanIds = new Set<string>();
+
+    const checkEntries = (entries: ScheduleEntry[], weekStartIso: string) => {
+      const base = parseIsoDate(weekStartIso);
+      entries.forEach(e => {
+        if (!e.memberId || !e.shiftTypeId) return;
+        const dt = new Date(base.getFullYear(), base.getMonth(), base.getDate() + Number(e.dayIndex || 0));
+        const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+        if (ym === '2026-12' || ym === '2027-01') {
+          activeInDecJanIds.add(e.memberId);
+        }
+      });
+    };
+
+    if (user.isLocalDemo) {
+      const teamWeeks = localStoreRef.current.entriesByTeamWeek[teamId] || {};
+      targetSchedules.forEach(s => {
+        checkEntries(teamWeeks[s.id] || [], s.weekStart);
+      });
+    } else {
+      const uid = workspaceOwnerUid || user.uid;
+      const snaps = await Promise.all(
+        targetSchedules.map(s =>
+          getDocs(query(entriesCol(uid, teamId, s.id), where('ownerId', '==', uid), limit(500))).then(
+            snap => ({
+              weekStart: s.weekStart,
+              docs: snap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<ScheduleEntry, 'id'>) })),
+            })
+          )
+        )
+      );
+      snaps.forEach(({ weekStart: wsIso, docs }) => checkEntries(docs, wsIso));
+    }
+
+    const hasDecJanData = activeInDecJanIds.size > 0;
+    const presetNameKeys = new Set(SSTT_MEMBERS.map(p => normalizeCodeKey(p.name)));
+    const presetIds = new Set(SSTT_MEMBERS.map(p => p.id));
+
+    const keepMembers: TeamMember[] = [];
+    const extraActiveMembers: TeamMember[] = [];
+    activeMembers.forEach(m => {
+      const keep = hasDecJanData
+        ? activeInDecJanIds.has(m.id)
+        : presetIds.has(m.id) || presetNameKeys.has(normalizeCodeKey(m.name));
+      if (keep) keepMembers.push(m);
+      else extraActiveMembers.push(m);
+    });
+
+    return { keepMembers, extraActiveMembers, hasDecJanData };
+  };
+
+  const applyRosterCleanup = async (
+    teamId: string,
+    memberIds: string[],
+    mode: 'deactivate' | 'delete'
+  ) => {
+    if (!user || isReadOnly || memberIds.length === 0) return;
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      if (mode === 'delete') {
+        const dropSet = new Set(memberIds);
+        store.workspaces[teamId].teamMembers = store.workspaces[teamId].teamMembers.filter(
+          m => !dropSet.has(m.id)
+        );
+      } else {
+        const dropSet = new Set(memberIds);
+        store.workspaces[teamId].teamMembers = store.workspaces[teamId].teamMembers.map(m =>
+          dropSet.has(m.id) ? { ...m, active: false } : m
+        );
+      }
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const colPath = teamSubColPath(user.uid, teamId, 'teamMembers');
+    try {
+      const chunks: string[][] = [];
+      for (let i = 0; i < memberIds.length; i += 200) {
+        chunks.push(memberIds.slice(i, i + 200));
+      }
+      for (const chunk of chunks) {
+        const batch = writeBatch(db);
+        chunk.forEach(mId => {
+          if (mode === 'delete') {
+            batch.delete(teamSubDoc(user.uid, teamId, 'teamMembers', mId));
+            batch.delete(teamSubDoc(user.uid, teamId, 'memberPrivateInfo', mId));
+          } else {
+            batch.set(
+              teamSubDoc(user.uid, teamId, 'teamMembers', mId),
+              { active: false },
+              { merge: true }
+            );
+          }
+        });
+        await batch.commit();
+      }
+    } catch (err) {
+      handleFirestoreError(err, mode === 'delete' ? OperationType.DELETE : OperationType.UPDATE, colPath);
+    }
+  };
+
+  const applyRosterExcelSync = async (
+    teamId: string,
+    diff: RosterDiffResult,
+    deactivateMissingIds: string[]
+  ) => {
+    if (!user || isReadOnly) return;
+    const nowSortSan = (n: number) => Math.max(0, Math.min(1000, Math.round(Number.isFinite(n) ? n : 0)));
+    const deactSet = new Set(deactivateMissingIds);
+
+    if (user.isLocalDemo) {
+      const store = localStoreRef.current;
+      const list = [...(store.workspaces[teamId]?.teamMembers || [])];
+      const byId = new Map(list.map(m => [m.id, m]));
+      diff.toUpdate.forEach(u => {
+        byId.set(u.next.id, { ...u.next, ownerId: user.uid });
+      });
+      diff.toCreate.forEach(c => {
+        byId.set(c.id, { ...c, ownerId: user.uid });
+      });
+      deactSet.forEach(mId => {
+        const cur = byId.get(mId);
+        if (cur) byId.set(mId, { ...cur, active: false });
+      });
+      store.workspaces[teamId].teamMembers = Array.from(byId.values());
+      syncLocalDemoToReact(weekId, monthRows);
+      return;
+    }
+
+    const colPath = teamSubColPath(user.uid, teamId, 'teamMembers');
+    try {
+      const memberOps: Array<
+        | { kind: 'set'; id: string; data: Record<string, unknown> }
+        | { kind: 'deactivate'; id: string }
+      > = [];
+      const privOps: Array<{ id: string; employeeNumber: string }> = [];
+
+      diff.toCreate.forEach(c => {
+        const cleanId = sanitizeId(c.id);
+        const empNum = clampStr(c.employeeNumber || '', 24);
+        memberOps.push({
+          kind: 'set',
+          id: cleanId,
+          data: {
+            id: cleanId,
+            ownerId: user.uid,
+            name: clampStr(c.name, 80),
+            role: clampStr(c.role || 'Técnico/a SSTT', 60),
+            vacationAllowance: Math.max(0, Math.min(365, Math.round(Number(c.vacationAllowance ?? 50)))),
+            allowedShiftIds: (c.allowedShiftIds || []).slice(0, 30),
+            preferredShiftIds: (c.preferredShiftIds || []).slice(0, 30),
+            unavailableDays: (c.unavailableDays || []).slice(0, 7),
+            maxWeeklyShifts: Math.max(1, Math.min(7, Math.round(Number(c.maxWeeklyShifts ?? 5)))),
+            notes: clampStr(c.notes || '', 500),
+            sortOrder: nowSortSan(Number(c.sortOrder ?? 0)),
+            active: Boolean(c.active ?? true),
+          },
+        });
+        if (empNum && canViewEmployeeNumbers) {
+          privOps.push({ id: cleanId, employeeNumber: empNum });
+        }
+      });
+
+      diff.toUpdate.forEach(u => {
+        const cleanId = sanitizeId(u.next.id);
+        const empNum = clampStr(u.next.employeeNumber || '', 24);
+        memberOps.push({
+          kind: 'set',
+          id: cleanId,
+          data: {
+            id: cleanId,
+            ownerId: user.uid,
+            name: clampStr(u.next.name, 80),
+            role: clampStr(u.next.role || '', 60),
+            vacationAllowance: Math.max(0, Math.min(365, Math.round(Number(u.next.vacationAllowance ?? 50)))),
+            allowedShiftIds: (u.next.allowedShiftIds || []).slice(0, 30),
+            preferredShiftIds: (u.next.preferredShiftIds || []).slice(0, 30),
+            unavailableDays: (u.next.unavailableDays || []).slice(0, 7),
+            maxWeeklyShifts: Math.max(1, Math.min(7, Math.round(Number(u.next.maxWeeklyShifts ?? 5)))),
+            notes: clampStr(u.next.notes || '', 500),
+            sortOrder: nowSortSan(Number(u.next.sortOrder ?? 0)),
+            active: Boolean(u.next.active),
+          },
+        });
+        if (u.changedFields.includes('Nº Empleado') && canViewEmployeeNumbers) {
+          privOps.push({ id: cleanId, employeeNumber: empNum });
+        }
+      });
+
+      deactSet.forEach(mId => {
+        memberOps.push({ kind: 'deactivate', id: sanitizeId(mId) });
+      });
+
+      const batch = writeBatch(db);
+      memberOps.forEach(op => {
+        if (op.kind === 'deactivate') {
+          batch.set(
+            teamSubDoc(user.uid, teamId, 'teamMembers', op.id),
+            { active: false },
+            { merge: true }
+          );
+        } else {
+          batch.set(teamSubDoc(user.uid, teamId, 'teamMembers', op.id), op.data, { merge: false });
+        }
+      });
+      privOps.forEach(p => {
+        batch.set(
+          teamSubDoc(user.uid, teamId, 'memberPrivateInfo', p.id),
+          {
+            id: p.id,
+            ownerId: user.uid,
+            memberId: p.id,
+            employeeNumber: p.employeeNumber,
+          },
+          { merge: true }
+        );
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, colPath);
+      throw err;
+    }
+  };
+
   const quickAddMember = async (teamId: string, name: string, role: string) => {
     await saveMember(teamId, {
       name,
@@ -3457,6 +3700,81 @@ function TurnosProApp() {
     }
   };
 
+  const accumulateEquityFromWeek = (
+    stats: Record<string, MemberEquityStats>,
+    weekStartIso: string,
+    entries: Array<{ dayIndex: number; shiftTypeId: string; memberId: string; memberName: string }>,
+    shiftTypes: ShiftType[],
+    members: TeamMember[]
+  ) => {
+    const shiftById = new Map(shiftTypes.map(s => [s.id, s]));
+    const normStr = (s: string) =>
+      String(s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+    const wkndMembers = new Set<string>();
+    const seenMembers = new Set<string>();
+
+    const ensure = (mId: string): MemberEquityStats => {
+      if (!stats[mId]) {
+        stats[mId] = {
+          tardeDays: 0,
+          m81Days: 0,
+          m82Days: 0,
+          weekendDays: 0,
+          weekendBlocks: 0,
+          lastTardeWeekStart: '',
+          lastM81WeekStart: '',
+          lastM82WeekStart: '',
+          lastWeekendWeekStart: '',
+          totalWeeksSeen: 0,
+        };
+      }
+      return stats[mId];
+    };
+
+    const bumpLatest = (cur: string, next: string) => (!cur || next > cur ? next : cur);
+
+    entries.forEach(e => {
+      const m = members.find(
+        x => (e.memberId && x.id === e.memberId) || normStr(x.name) === normStr(e.memberName)
+      );
+      if (!m) return;
+      const st = ensure(m.id);
+      seenMembers.add(m.id);
+      const sh = shiftById.get(e.shiftTypeId);
+      if (!sh || isAbsenceShift(sh)) return;
+      const d = Number(e.dayIndex);
+      if (d === 5 || d === 6) {
+        st.weekendDays += 1;
+        wkndMembers.add(m.id);
+        st.lastWeekendWeekStart = bumpLatest(st.lastWeekendWeekStart, weekStartIso);
+      }
+      if (classifyShiftPeriod(sh) === 'tarde') {
+        st.tardeDays += 1;
+        st.lastTardeWeekStart = bumpLatest(st.lastTardeWeekStart, weekStartIso);
+      }
+      const codeCompact = normStr(sh.code || '').replace(/\s+/g, '');
+      const nameCompact = normStr(sh.name || '').replace(/\s+/g, '');
+      if (sh.id === 'turno_m81' || codeCompact === 'm81' || nameCompact.includes('m81')) {
+        st.m81Days += 1;
+        st.lastM81WeekStart = bumpLatest(st.lastM81WeekStart, weekStartIso);
+      } else if (sh.id === 'turno_m82' || codeCompact === 'm82' || nameCompact.includes('m82')) {
+        st.m82Days += 1;
+        st.lastM82WeekStart = bumpLatest(st.lastM82WeekStart, weekStartIso);
+      }
+    });
+
+    wkndMembers.forEach(mId => {
+      ensure(mId).weekendBlocks += 1;
+    });
+    seenMembers.forEach(mId => {
+      ensure(mId).totalWeeksSeen += 1;
+    });
+  };
+
   const buildPreviousWeeksContext = async (
     teamId: string,
     targetWeekStart: string
@@ -3507,6 +3825,40 @@ function TurnosProApp() {
       }
     }
     return results;
+  };
+
+  const buildEquityHistoryContext = async (
+    teamId: string,
+    targetWeekStart: string
+  ): Promise<Record<string, MemberEquityStats>> => {
+    const ws = workspaces[teamId];
+    if (!ws || !user) return {};
+    const stats: Record<string, MemberEquityStats> = {};
+    // Gather existing historical schedule weeks strictly before targetWeekStart (up to last 60 weeks so full prior year is included)
+    const pastWeeks = ws.schedules
+      .filter(s => s.weekStart && s.weekStart < targetWeekStart)
+      .sort((a, b) => a.weekStart.localeCompare(b.weekStart))
+      .slice(-60);
+
+    for (const sched of pastWeeks) {
+      let rawEntries: ScheduleEntry[] = [];
+      if (user.isLocalDemo) {
+        rawEntries = localStoreRef.current.entriesByTeamWeek[teamId]?.[sched.id] || [];
+      } else {
+        try {
+          const snap = await getDocs(
+            query(entriesCol(user.uid, teamId, sched.id), where('ownerId', '==', user.uid), limit(500))
+          );
+          rawEntries = snap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<ScheduleEntry, 'id'>) }));
+        } catch {
+          rawEntries = [];
+        }
+      }
+      if (rawEntries.length > 0) {
+        accumulateEquityFromWeek(stats, sched.weekStart, rawEntries, ws.shiftTypes, ws.teamMembers);
+      }
+    }
+    return stats;
   };
 
   const handleAskCriteria = async (teamId: string) => {
@@ -3611,6 +3963,7 @@ function TurnosProApp() {
         .filter(x => x.answer.length > 0);
 
       let rollingPrevWeeks = await buildPreviousWeeksContext(teamId, weekStart);
+      const rollingEquity = await buildEquityHistoryContext(teamId, weekStart);
       const allWarnings: string[] = [];
       let totalAnnualVacDaysUsed = 0;
 
@@ -3669,6 +4022,7 @@ function TurnosProApp() {
             answeredCriteria,
             chatHistory: ai.chatHistory,
             previousWeeks: rollingPrevWeeks.slice(-3),
+            equityHistory: rollingEquity,
             lockedAbsences: weekLockedAbsences,
             nextWeekLockedAbsences,
             rotationStep: wIdx,
@@ -3781,6 +4135,13 @@ function TurnosProApp() {
           }
         }
 
+        accumulateEquityFromWeek(
+          rollingEquity,
+          targetStart,
+          finalWeekAssignmentsForHistory,
+          ws.shiftTypes,
+          ws.teamMembers
+        );
         rollingPrevWeeks = [
           ...rollingPrevWeeks,
           {
@@ -4361,6 +4722,7 @@ function TurnosProApp() {
       .filter(x => x.answer.length > 0);
 
     let rollingPrevWeeks = await buildPreviousWeeksContext(teamId, targetRows[0].weekStart);
+    const rollingEquity = await buildEquityHistoryContext(teamId, targetRows[0].weekStart);
 
     for (let wIdx = 0; wIdx < targetRows.length; wIdx++) {
       const row = targetRows[wIdx];
@@ -4379,6 +4741,21 @@ function TurnosProApp() {
             la => memberInTargetGroup(la.memberId) && !excludedAbsSet.has(`${la.memberId}::${la.shiftTypeId}`)
           );
 
+      // When preserving existing manual shifts in this week, pass them to the planner so rotation adapts around them
+      const weekLockedExisting: LockedExistingEntry[] = onlyEmptyDays
+        ? (existingByWeek[row.weekId] || [])
+            .filter(e => {
+              const inSetForW = inMonthDaysByWeekId.get(row.weekId);
+              return inSetForW?.has(e.dayIndex) && memberInTargetGroup(e.memberId) && !weekLockedMap.has(`${e.memberId}::${e.dayIndex}`);
+            })
+            .map(e => ({
+              memberId: e.memberId,
+              memberName: e.memberName,
+              dayIndex: e.dayIndex,
+              shiftTypeId: e.shiftTypeId,
+            }))
+        : [];
+
       const data = (await callScheduleApi(
         {
           mode: 'generate',
@@ -4391,7 +4768,9 @@ function TurnosProApp() {
           answeredCriteria,
           chatHistory: ai.chatHistory,
           previousWeeks: rollingPrevWeeks.slice(-3),
+          equityHistory: rollingEquity,
           lockedAbsences: weekLockedList,
+          lockedExistingEntries: weekLockedExisting,
           nextWeekLockedAbsences: nextWeekLockedList,
           rotationStep: wIdx,
           totalWeeksToGenerate: targetRows.length,
@@ -4502,6 +4881,14 @@ function TurnosProApp() {
         instructions: effectiveInstructions,
         summary: data.summary || '',
       });
+
+      accumulateEquityFromWeek(
+        rollingEquity,
+        row.weekStart,
+        finalWeekEntries,
+        ws.shiftTypes,
+        ws.teamMembers
+      );
 
       rollingPrevWeeks = [
         ...rollingPrevWeeks,
@@ -5671,6 +6058,13 @@ function TurnosProApp() {
               await loadSsttTemplate(activeTeam.id);
             }}
             onLoadJanuary2027={() => loadJanuary2027Preset(activeTeam.id)}
+            onInspectDecJanRoster={() => inspectDecJanRoster(activeTeam.id)}
+            onApplyRosterCleanup={(memberIds, mode) =>
+              applyRosterCleanup(activeTeam.id, memberIds, mode)
+            }
+            onApplyRosterExcel={(diff, deactivateMissingIds) =>
+              applyRosterExcelSync(activeTeam.id, diff, deactivateMissingIds)
+            }
           />
         )}
 

@@ -2784,9 +2784,9 @@ export const MonthPlanModal: React.FC<{
                 className="mt-0.5 rounded border-slate-300 text-[#006356]"
               />
               <span className="leading-snug">
-                <strong className="block text-slate-900">Mantener también otros turnos ya anotados en {chosenLabel}</strong>
+                <strong className="block text-slate-900">Mantener turnos ya anotados y rotar alrededor de ellos ({chosenLabel})</strong>
                 <span className="text-[11px] text-slate-500">
-                  Las vacaciones, bajas y ausencias ya detectadas o añadidas arriba siempre se mantienen; marca esto si tampoco quieres sobrescribir turnos de trabajo previos.
+                  Respeta tus cambios manuales y ausencias previas, y ajusta el resto de la rotación de esa semana y las siguientes teniéndolos en cuenta.
                 </span>
               </span>
             </label>
