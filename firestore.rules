@@ -398,7 +398,7 @@ service cloud.firestore {
 
     function isValidScheduleEntry(data, userId, weekId, entryId) {
       return data.keys().hasAll(['id', 'ownerId', 'weekId', 'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note'])
-        && data.keys().hasOnly(['id', 'ownerId', 'weekId', 'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note', 'extraHours'])
+        && data.keys().hasOnly(['id', 'ownerId', 'weekId', 'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note', 'extraHours', 'compensatedHours'])
         && data.id == entryId
         && isValidId(data.id)
         && data.ownerId == userId
@@ -415,7 +415,8 @@ service cloud.firestore {
         && data.memberName.size() <= 80
         && data.note is string
         && data.note.size() <= 300
-        && (!('extraHours' in data) || (data.extraHours is number && data.extraHours >= 0 && data.extraHours <= 24));
+        && (!('extraHours' in data) || (data.extraHours is number && data.extraHours >= 0 && data.extraHours <= 24))
+        && (!('compensatedHours' in data) || (data.compensatedHours is number && data.compensatedHours >= 0 && data.compensatedHours <= 24));
     }
 
     function isValidAnnualVacationPlan(data, userId, planId) {
@@ -746,7 +747,7 @@ service cloud.firestore {
               && incoming().ownerId == existing().ownerId
               && incoming().weekId == existing().weekId
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note', 'extraHours'
+                'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note', 'extraHours', 'compensatedHours'
               ]);
             allow delete: if isVerifiedOwner(userId) && isValidId(teamId) && isValidId(weekId) && isValidId(entryId) && isTeamParentOwned(userId, teamId);
           }
@@ -907,7 +908,7 @@ service cloud.firestore {
             && incoming().ownerId == existing().ownerId
             && incoming().weekId == existing().weekId
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note', 'extraHours'
+              'dayIndex', 'shiftTypeId', 'memberId', 'memberName', 'note', 'extraHours', 'compensatedHours'
             ]);
           allow delete: if isVerifiedOwner(userId) && isValidId(weekId) && isValidId(entryId);
         }

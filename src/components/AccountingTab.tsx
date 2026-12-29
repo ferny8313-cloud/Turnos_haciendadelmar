@@ -15,6 +15,7 @@ import {
   DEFAULT_AP_DAYS,
   getMemberContractLabel,
   getMemberContractVacationDays,
+  getMemberFteWeight,
   getSuggestedContractUpdate,
   isAbsenceShift,
   isApShift,
@@ -101,6 +102,14 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     monthKey: string;
     note: string;
   } | null>(null);
+  const [editingExtraModal, setEditingExtraModal] = useState<{
+    member: TeamMember;
+    monthKey: string;
+    value: string;
+    note: string;
+    syncedHours: number;
+    cuadranteNotes: string[];
+  } | null>(null);
   const [draftApDates, setDraftApDates] = useState<Record<string, string>>({});
   const [draftAllowances, setDraftAllowances] = useState<Record<string, number>>({});
   const [draftCarryovers, setDraftCarryovers] = useState<Record<string, string>>({});
@@ -130,18 +139,38 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     [ws.schedules]
   );
 
-  // Sync monthly night hours, vacation days (V only), AP days (AP only — NOT P!), P days (permiso comp. H.E.), extra hours, and sick-leave hours from schedule entries
-  const { syncedStatsByMemberMonth, syncedApDatesByMember, syncedVacDatesByMemberMonth, syncedPrevExtrasByMemberMonth } = useMemo(() => {
+  // Sync monthly night hours, vacation days (V), AP days (AP — NOT P!), P/partial comp. H.E. hours (disfrutados), sick-leave hours (IT/BE/ENF), training hours (C), union hours (LS), and extra hours from schedule entries
+  const {
+    syncedStatsByMemberMonth,
+    syncedApDatesByMember,
+    syncedVacDatesByMemberMonth,
+    syncedPrevExtrasByMemberMonth,
+    syncedPrevDisfByMemberMonth,
+  } = useMemo(() => {
     const map = new Map<
       string,
-      { nightHours: number; vacDays: number; apDays: number; pDays: number; sickHours: number; extraHours: number }
+      {
+        nightHours: number;
+        vacDays: number;
+        apDays: number;
+        pDays: number;
+        pHours: number;
+        partialCompHours: number;
+        sickHours: number;
+        trainingHours: number;
+        unionHours: number;
+        extraHours: number;
+        extraNotes: Array<{ sortKey: string; text: string }>;
+      }
     >();
     const prevExtrasMap = new Map<string, number>();
+    const prevDisfMap = new Map<string, number>();
     const apDatesMap = new Map<string, Set<string>>();
     const vacDatesMap = new Map<string, Set<string>>();
     const seenEntryKeys = new Set<string>();
     const seenPrevEntryKeys = new Set<string>();
     const seenAbsenceDates = new Set<string>();
+    const seenPrevAbsDates = new Set<string>();
     const memberById = new Map(ws.teamMembers.map(m => [m.id, m]));
     const baseShifts = ws.shiftTypes;
 
@@ -154,15 +183,34 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       const baseDt = parseIsoDate(wsIso);
       const dayDt = new Date(baseDt.getFullYear(), baseDt.getMonth(), baseDt.getDate() + Number(e.dayIndex || 0));
       const entryYear = dayDt.getFullYear();
+      const dateIso = `${dayDt.getFullYear()}-${String(dayDt.getMonth() + 1).padStart(2, '0')}-${String(
+        dayDt.getDate()
+      ).padStart(2, '0')}`;
+      const uniqAbsKey = `${e.memberId}::${dateIso}`;
+      const effShifts = applyOverrides(baseShifts, sched?.shiftOverrides);
+      const sh = effShifts.find(s => s.id === e.shiftTypeId) || baseShifts.find(s => s.id === e.shiftTypeId);
+      const member = memberById.get(e.memberId);
+      const stdDayHours = round2(8 * getMemberFteWeight(member));
+
       if (entryYear === year - 1) {
         const prevKey = `${e.weekId}::${e.id || `${e.memberId}::${e.dayIndex}::${e.shiftTypeId}`}`;
         if (!seenPrevEntryKeys.has(prevKey)) {
           seenPrevEntryKeys.add(prevKey);
+          const pmKey = MONTH_KEYS[dayDt.getMonth()];
+          const pk = `${e.memberId}__${pmKey}`;
           const extraH = Math.max(0, Number(e.extraHours || 0));
           if (extraH > 0) {
-            const pmKey = MONTH_KEYS[dayDt.getMonth()];
-            const pk = `${e.memberId}__${pmKey}`;
             prevExtrasMap.set(pk, round2((prevExtrasMap.get(pk) || 0) + extraH));
+          }
+          const compH = Math.max(0, Number(e.compensatedHours || 0));
+          if (sh && isPermisoRetribuidoShift(sh)) {
+            if (!seenPrevAbsDates.has(uniqAbsKey)) {
+              seenPrevAbsDates.add(uniqAbsKey);
+              const hrs = compH > 0 ? compH : stdDayHours;
+              prevDisfMap.set(pk, round2((prevDisfMap.get(pk) || 0) + hrs));
+            }
+          } else if (compH > 0) {
+            prevDisfMap.set(pk, round2((prevDisfMap.get(pk) || 0) + compH));
           }
         }
         return;
@@ -173,43 +221,71 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       if (seenEntryKeys.has(entryKey)) return;
       seenEntryKeys.add(entryKey);
 
-      const dateIso = `${dayDt.getFullYear()}-${String(dayDt.getMonth() + 1).padStart(2, '0')}-${String(
-        dayDt.getDate()
-      ).padStart(2, '0')}`;
-      const uniqAbsKey = `${e.memberId}::${dateIso}`;
-
       const mKey = MONTH_KEYS[dayDt.getMonth()];
-      const effShifts = applyOverrides(baseShifts, sched?.shiftOverrides);
-      const sh = effShifts.find(s => s.id === e.shiftTypeId) || baseShifts.find(s => s.id === e.shiftTypeId);
-      const member = memberById.get(e.memberId);
-
       const k = `${e.memberId}__${mKey}`;
-      const cur = map.get(k) || { nightHours: 0, vacDays: 0, apDays: 0, pDays: 0, sickHours: 0, extraHours: 0 };
-      cur.extraHours += Math.max(0, Number(e.extraHours || 0));
+      const cur = map.get(k) || {
+        nightHours: 0,
+        vacDays: 0,
+        apDays: 0,
+        pDays: 0,
+        pHours: 0,
+        partialCompHours: 0,
+        sickHours: 0,
+        trainingHours: 0,
+        unionHours: 0,
+        extraHours: 0,
+        extraNotes: [],
+      };
+      const entryExtraH = Math.max(0, Number(e.extraHours || 0));
+      cur.extraHours = round2(cur.extraHours + entryExtraH);
+      const entryNoteClean = String(e.note || '').trim();
+      if (entryExtraH > 0 || (entryNoteClean && cur.extraNotes.length < 20)) {
+        if (entryExtraH > 0) {
+          const ddmm = `${String(dayDt.getDate()).padStart(2, '0')}/${String(dayDt.getMonth() + 1).padStart(2, '0')}`;
+          cur.extraNotes.push({
+            sortKey: dateIso,
+            text: `${ddmm} (+${formatNum(entryExtraH)} h)${entryNoteClean ? `: ${entryNoteClean}` : ''}`,
+          });
+        }
+      }
+      const compH = Math.max(0, Number(e.compensatedHours || 0));
 
       if (sh) {
         const code = normalizeCodeKey(sh.code);
         cur.nightHours += computeShiftNightHours(sh, member);
-        if (isAbsenceShift(sh) && !seenAbsenceDates.has(uniqAbsKey)) {
-          seenAbsenceDates.add(uniqAbsKey);
-          if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') {
-            cur.vacDays += 1;
-            if (!vacDatesMap.has(k)) vacDatesMap.set(k, new Set());
-            vacDatesMap.get(k)!.add(dateIso);
-          } else if (isApShift(sh)) {
-            cur.apDays += 1;
-            const ddmmyyyy = `${String(dayDt.getDate()).padStart(2, '0')}/${String(dayDt.getMonth() + 1).padStart(
-              2,
-              '0'
-            )}/${dayDt.getFullYear()}`;
-            if (!apDatesMap.has(e.memberId)) apDatesMap.set(e.memberId, new Set());
-            apDatesMap.get(e.memberId)!.add(ddmmyyyy);
-          } else if (isPermisoRetribuidoShift(sh)) {
-            cur.pDays += 1;
-          } else if (code === 'IT' || code === 'BE' || code === 'ENF' || sh.id === 'estado_enfermo') {
-            cur.sickHours += 8;
+        if (isAbsenceShift(sh)) {
+          if (!seenAbsenceDates.has(uniqAbsKey)) {
+            seenAbsenceDates.add(uniqAbsKey);
+            if (code === 'V' || code === 'VAC' || sh.id === 'estado_vacaciones') {
+              cur.vacDays += 1;
+              if (!vacDatesMap.has(k)) vacDatesMap.set(k, new Set());
+              vacDatesMap.get(k)!.add(dateIso);
+            } else if (isApShift(sh)) {
+              cur.apDays += 1;
+              const ddmmyyyy = `${String(dayDt.getDate()).padStart(2, '0')}/${String(dayDt.getMonth() + 1).padStart(
+                2,
+                '0'
+              )}/${dayDt.getFullYear()}`;
+              if (!apDatesMap.has(e.memberId)) apDatesMap.set(e.memberId, new Set());
+              apDatesMap.get(e.memberId)!.add(ddmmyyyy);
+            } else if (isPermisoRetribuidoShift(sh)) {
+              cur.pDays += 1;
+              cur.pHours = round2(cur.pHours + (compH > 0 ? compH : stdDayHours));
+            } else if (code === 'IT' || code === 'BE' || code === 'ENF' || sh.id === 'estado_enfermo' || sh.id === 'estado_be') {
+              cur.sickHours = round2(cur.sickHours + stdDayHours);
+            } else if (code === 'C' || sh.id === 'estado_curso') {
+              cur.trainingHours = round2(cur.trainingHours + stdDayHours);
+            } else if (code === 'LS' || sh.id === 'estado_ls') {
+              cur.unionHours = round2(cur.unionHours + stdDayHours);
+            }
           }
+        } else if (compH > 0) {
+          cur.partialCompHours = round2(cur.partialCompHours + compH);
+          cur.pHours = round2(cur.pHours + compH);
         }
+      } else if (compH > 0) {
+        cur.partialCompHours = round2(cur.partialCompHours + compH);
+        cur.pHours = round2(cur.pHours + compH);
       }
       map.set(k, cur);
     });
@@ -236,6 +312,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       syncedApDatesByMember: sortedApDates,
       syncedVacDatesByMemberMonth: sortedVacDates,
       syncedPrevExtrasByMemberMonth: prevExtrasMap,
+      syncedPrevDisfByMemberMonth: prevDisfMap,
     };
   }, [yearEntries, year, schedByWeekId, ws.shiftTypes, ws.teamMembers]);
 
@@ -297,8 +374,11 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           prevExtrasSum += syncedExtra;
         }
         const explicitDisf = mData?.disfrutados;
-        if (typeof explicitDisf === 'number' && Number.isFinite(explicitDisf)) {
+        const syncedDisf = syncedPrevDisfByMemberMonth.get(`${m.id}__${mk}`) || 0;
+        if (typeof explicitDisf === 'number' && Number.isFinite(explicitDisf) && !(explicitDisf === 0 && syncedDisf > 0)) {
           prevDisfSum += explicitDisf;
+        } else {
+          prevDisfSum += syncedDisf;
         }
       });
       const prevCarry = getStoredExtrasCarryoverRaw(prevLedger) ?? 0;
@@ -306,7 +386,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       result.set(m.id, prevSaldo);
     });
     return result;
-  }, [members, ws.ledgers, year, syncedPrevExtrasByMemberMonth]);
+  }, [members, ws.ledgers, year, syncedPrevExtrasByMemberMonth, syncedPrevDisfByMemberMonth]);
 
   const getResolvedExtrasCarryover = (
     ledger: AnnualHourLedger,
@@ -419,6 +499,11 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     const synced = syncedStatsByMemberMonth.get(`${memberId}__${mKey}`);
     if (
       typeof explicit === 'number' &&
+      !(concept === 'hExtras' && explicit === 0 && synced && synced.extraHours > 0) &&
+      !(concept === 'disfrutados' && explicit === 0 && synced && synced.pHours > 0) &&
+      !(concept === 'bajasHoras' && explicit === 0 && synced && synced.sickHours > 0) &&
+      !(concept === 'formacion' && explicit === 0 && synced && synced.trainingHours > 0) &&
+      !(concept === 'ccooHoras' && explicit === 0 && synced && synced.unionHours > 0) &&
       !(concept === 'nocturnidadManual' && explicit === 0 && synced && synced.nightHours > 0) &&
       !(concept === 'vacaciones' && explicit === 0 && synced && synced.vacDays > 0) &&
       !(concept === 'asuntosPropios' && explicit === 0 && synced && synced.apDays > 0)
@@ -427,6 +512,18 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
     }
     if (concept === 'hExtras' && synced && synced.extraHours > 0) {
       return { value: round2(synced.extraHours), isSynced: true };
+    }
+    if (concept === 'disfrutados' && synced && synced.pHours > 0) {
+      return { value: round2(synced.pHours), isSynced: true };
+    }
+    if (concept === 'bajasHoras' && synced && synced.sickHours > 0) {
+      return { value: round2(synced.sickHours), isSynced: true };
+    }
+    if (concept === 'formacion' && synced && synced.trainingHours > 0) {
+      return { value: round2(synced.trainingHours), isSynced: true };
+    }
+    if (concept === 'ccooHoras' && synced && synced.unionHours > 0) {
+      return { value: round2(synced.unionHours), isSynced: true };
     }
     if (concept === 'nocturnidadManual' && synced && synced.nightHours > 0) {
       return { value: round2(synced.nightHours), isSynced: true };
@@ -465,6 +562,38 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
 
     const hasKeys = Object.keys(prevMonthObj).length > 0;
     if (hasKeys) prevMonths[mKey] = prevMonthObj;
+    else delete prevMonths[mKey];
+
+    await onSaveLedger({
+      ...ledger,
+      months: prevMonths,
+    });
+  };
+
+  const commitExtraHoursAndNote = async (
+    member: TeamMember,
+    mKey: string,
+    rawValue: string,
+    rawNote: string
+  ) => {
+    const ledger = getLedgerForMember(member);
+    const prevMonths = { ...(ledger.months || {}) };
+    const prevMonthObj: AnnualMonthHours = { ...(prevMonths[mKey] || {}) };
+    const cleaned = rawValue.trim().replace(',', '.');
+
+    if (cleaned === '') {
+      delete prevMonthObj.hExtras;
+    } else {
+      const parsed = Number(cleaned);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1000) return;
+      prevMonthObj.hExtras = Math.round(parsed * 100) / 100;
+    }
+
+    const cleanNote = rawNote.trim().slice(0, 200);
+    if (cleanNote) prevMonthObj.note = cleanNote;
+    else delete prevMonthObj.note;
+
+    if (Object.keys(prevMonthObj).length > 0) prevMonths[mKey] = prevMonthObj;
     else delete prevMonths[mKey];
 
     await onSaveLedger({
@@ -571,11 +700,19 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
       const carryLabel =
         hExtCarry !== 0 ? ` (${hExtCarry > 0 ? '+' : ''}${formatNum(hExtCarry)} ant.)` : '';
 
+      const monthNotesSummary = MONTH_KEYS.map((mk, idx) => {
+        const mn = (ledger.months?.[mk]?.note || '').trim();
+        return mn ? `${SHORT_MONTH_LABELS[idx]}: ${mn}` : '';
+      })
+        .filter(Boolean)
+        .join(' | ');
+      const fullObs = [(ledger.observations || '').trim(), monthNotesSummary].filter(Boolean).join(' · ');
+
       return {
         memberName: member.name,
         employeeNumber: member.employeeNumber || '',
         apDate: getEffectiveApDateText(ledger, member.id),
-        observations: (ledger.observations || '').trim(),
+        observations: fullObs,
         rows: CONCEPT_ROWS.map(c => {
           const sum = sumByKey(c.key);
           let extra = '';
@@ -666,8 +803,15 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           ? `TOTAL SALDO (H.Extras x1,75 ${hExtCarry > 0 ? '+' : '-'} ${formatNum(Math.abs(hExtCarry))} ant. - Disfrutados)`
           : 'TOTAL SALDO (H.Extras x1,75 - Disfrutados)';
       lines.push(`"${totalLabel}";;;;;;;;;;;;;"${formatNum(net)} h";"(1h = 1,75h)";`);
-      if (ledger.observations && ledger.observations.trim()) {
-        lines.push(`"OBSERVACIONES";"${ledger.observations.replace(/"/g, '""').trim()}"`);
+      const csvMonthNotes = MONTH_KEYS.map((mk, idx) => {
+        const mn = (ledger.months?.[mk]?.note || '').trim();
+        return mn ? `${SHORT_MONTH_LABELS[idx]}: ${mn}` : '';
+      })
+        .filter(Boolean)
+        .join(' | ');
+      const csvObs = [(ledger.observations || '').trim(), csvMonthNotes].filter(Boolean).join(' · ');
+      if (csvObs) {
+        lines.push(`"OBSERVACIONES";"${csvObs.replace(/"/g, '""')}"`);
       }
       lines.push('');
     });
@@ -691,7 +835,7 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
             {team.name} · Registro anual de horas {year}
           </h2>
           <p className="text-xs text-slate-500">
-            H.Extra (×1,75), Vacaciones (V: 30 jefe SSTT / 50 fijo / 42 fijo discontinuo), Asuntos propios (AP: 1 día aparte) y Nocturnidad se sincronizan del cuadrante. Los permisos P son compensación de horas extras (no AP).
+            Sincronización automática desde el cuadrante: H.Extra (×1,75), Disfrutados (permiso P y recuperaciones parciales), Vacaciones (V: 30 jefe / 50 fijo / 42 FD), AP (1 día aparte), Bajas (IT/BE/ENF), Formación (C), CC.OO. (LS) y Nocturnidad.
           </p>
         </div>
 
@@ -1168,11 +1312,32 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                             const hasVacPlanForMember = concept.isVacRow && planVacDatesByMemberMonth.membersWithPlan.has(member.id);
                             const isVacMismatch =
                               concept.isVacRow && hasVacPlanForMember && value !== vacPlanDates.length;
+                            const monthNoteText = (ledger.months?.[mKey]?.note || '').trim();
+                            const extraStats = concept.isExtraRow ? syncedStatsByMemberMonth.get(vacKey) : undefined;
+                            const extraCuadranteNotes = extraStats
+                              ? [...extraStats.extraNotes]
+                                  .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+                                  .map(n => n.text)
+                              : [];
+                            const hasExtraComment =
+                              concept.isExtraRow && (Boolean(monthNoteText) || extraCuadranteNotes.length > 0);
 
                             return (
                               <td
                                 key={mKey}
                                 onClick={() => {
+                                  if (concept.isExtraRow) {
+                                    if (readOnly && !hasExtraComment && value === 0) return;
+                                    setEditingExtraModal({
+                                      member,
+                                      monthKey: mKey,
+                                      value: !isSynced && value > 0 ? String(value) : isSynced ? '' : '',
+                                      note: ledger.months?.[mKey]?.note || '',
+                                      syncedHours: extraStats ? round2(extraStats.extraHours) : 0,
+                                      cuadranteNotes: extraCuadranteNotes,
+                                    });
+                                    return;
+                                  }
                                   if (readOnly) return;
                                   if (!isEditing) {
                                     setEditingCell({
@@ -1201,37 +1366,69 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
                                         if (parts.length === 0) parts.push('Días de vacaciones (V) tomados — sin incluir AP ni P (clic para editar)');
                                         return parts.join(' · ');
                                       })()
+                                    : concept.isExtraRow
+                                    ? (() => {
+                                        const parts: string[] = [];
+                                        if (value > 0) {
+                                          parts.push(
+                                            `${formatNum(value)} h × 1,75 = ${formatNum(round2(value * OVERTIME_COMPENSATION_FACTOR))} h${
+                                              isSynced ? ' (cuadrante)' : ' (manual)'
+                                            }`
+                                          );
+                                        }
+                                        if (monthNoteText) parts.push(`Motivo: ${monthNoteText}`);
+                                        if (extraCuadranteNotes.length > 0) {
+                                          parts.push(`Cuadrante: ${extraCuadranteNotes.join('; ')}`);
+                                        }
+                                        if (!readOnly) parts.push('Clic para editar horas y motivo');
+                                        return parts.join(' · ') || 'Horas extra (clic para añadir horas y motivo)';
+                                      })()
                                     : readOnly
                                     ? ''
-                                    : concept.isExtraRow && isSynced
-                                    ? 'Horas extra anotadas en los turnos del cuadrante (se multiplican ×1,75; clic para ajustar o borrar para volver a automático)'
                                     : concept.isNightRow && isSynced
                                     ? 'Calculado desde el cuadrante (clic para ajustar manualmente)'
                                     : concept.key === 'disfrutados'
                                     ? (() => {
-                                        const pDays = syncedStatsByMemberMonth.get(`${member.id}__${mKey}`)?.pDays || 0;
-                                        return pDays > 0
-                                          ? `Horas disfrutadas por compensación de H.E. (${pDays} día(s) P en el cuadrante este mes · clic para editar)`
+                                        const st = syncedStatsByMemberMonth.get(`${member.id}__${mKey}`);
+                                        const parts: string[] = [];
+                                        if (!isSynced && value > 0) parts.push(`Valor manual: ${formatNum(value)} h (borra para volver a automático)`);
+                                        if (st && st.pDays > 0) parts.push(`${st.pDays} día(s) P completo`);
+                                        if (st && st.partialCompHours > 0) parts.push(`${formatNum(st.partialCompHours)} h parciales P`);
+                                        if (st && st.pHours > 0) parts.push(`Cuadrante: ${formatNum(st.pHours)} h descontadas del saldo`);
+                                        return parts.length > 0
+                                          ? `${parts.join(' · ')} (clic para editar)`
                                           : 'Horas disfrutadas por compensación de H.E. (clic para editar)';
                                       })()
+                                    : concept.key === 'bajasHoras' && isSynced
+                                    ? 'Calculado desde días IT/BE/ENF del cuadrante (clic para ajustar o borrar para volver a automático)'
+                                    : concept.key === 'formacion' && isSynced
+                                    ? 'Calculado desde días de curso (C) del cuadrante (clic para ajustar o borrar para volver a automático)'
+                                    : concept.key === 'ccooHoras' && isSynced
+                                    ? 'Calculado desde días de Liberado Sindical (LS) del cuadrante (clic para ajustar o borrar para volver a automático)'
                                     : concept.isApRow && isSynced
                                     ? 'Día(s) de asuntos propios (AP) según el cuadrante — no incluye P (permiso retribuido por comp. H.E.) ni vacaciones'
                                     : 'Clic para editar'
                                 }
-                                className={`px-1 py-1 text-center font-mono-tabular border-r border-slate-200 ${
-                                  readOnly ? '' : 'cursor-pointer hover:bg-[#edf3f1]'
+                                className={`relative px-1 py-1 text-center font-mono-tabular border-r border-slate-200 ${
+                                  readOnly && !(concept.isExtraRow && hasExtraComment) ? '' : 'cursor-pointer hover:bg-[#edf3f1]'
                                 } ${
                                   isVacMismatch
                                     ? 'bg-amber-100/80 text-amber-950 ring-1 ring-inset ring-amber-400'
                                     : concept.isExtraRow && isSynced
                                     ? 'bg-[#fef9e7] text-[#7c5800]'
-                                    : concept.isApRow && isSynced
+                                    : (concept.isApRow || concept.key === 'disfrutados') && isSynced
                                     ? 'bg-rose-50 text-rose-800'
-                                    : (concept.isNightRow || concept.isVacRow) && isSynced
+                                    : (concept.isNightRow || concept.isVacRow || concept.key === 'bajasHoras' || concept.key === 'formacion' || concept.key === 'ccooHoras') && isSynced
                                     ? 'bg-[#edf3f1]/70 text-[#004d43]'
                                     : ''
                                 }`}
                               >
+                                {hasExtraComment && (
+                                  <span
+                                    className="absolute top-0 right-0 w-0 h-0 border-t-[6px] border-t-[#c59316] border-l-[6px] border-l-transparent"
+                                    aria-hidden="true"
+                                  />
+                                )}
                                 {isEditing ? (
                                   <input
                                     type="text"
@@ -1656,6 +1853,141 @@ export const AccountingTab: React.FC<AccountingTabProps> = ({
           })}
         </div>
       )}
+
+      {editingExtraModal && (() => {
+        const cleanedNum = Number(editingExtraModal.value.trim().replace(',', '.'));
+        const hasManual = editingExtraModal.value.trim() !== '' && Number.isFinite(cleanedNum) && cleanedNum >= 0;
+        const previewHours = hasManual ? round2(cleanedNum) : editingExtraModal.syncedHours;
+        const previewComp = round2(previewHours * OVERTIME_COMPENSATION_FACTOR);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+            onClick={() => setEditingExtraModal(null)}
+          >
+            <div
+              className="bg-white border border-slate-200 rounded-2xl shadow-xl w-full max-w-md p-5 space-y-3.5 text-xs"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Horas extras · {SHORT_MONTH_LABELS[Number(editingExtraModal.monthKey) - 1]} {year}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">{editingExtraModal.member.name}</p>
+                </div>
+                {previewHours > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#fef9e7] border border-[#c59316]/50 text-[#7c5800] font-mono-tabular font-bold shrink-0">
+                    {formatNum(previewHours)} h → {formatNum(previewComp)} h
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-semibold text-slate-700" htmlFor="extra-modal-hours">
+                  Horas extras del mes
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="extra-modal-hours"
+                    type="text"
+                    inputMode="decimal"
+                    readOnly={readOnly}
+                    autoFocus={!readOnly}
+                    value={editingExtraModal.value}
+                    onChange={e =>
+                      setEditingExtraModal(prev => (prev ? { ...prev, value: e.target.value } : prev))
+                    }
+                    placeholder={
+                      editingExtraModal.syncedHours > 0
+                        ? `Auto cuadrante: ${formatNum(editingExtraModal.syncedHours)} h`
+                        : '0'
+                    }
+                    className="w-36 rounded-lg border border-[#c59316]/60 bg-white px-3 py-1.5 text-xs font-mono-tabular font-bold text-slate-900"
+                  />
+                  {!readOnly && editingExtraModal.value.trim() !== '' && editingExtraModal.syncedHours > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingExtraModal(prev => (prev ? { ...prev, value: '' } : prev))
+                      }
+                      className="text-[11px] font-semibold text-[#006356] underline cursor-pointer"
+                    >
+                      Volver a auto ({formatNum(editingExtraModal.syncedHours)} h)
+                    </button>
+                  )}
+                </div>
+                {editingExtraModal.syncedHours > 0 && (
+                  <p className="text-[10.5px] text-slate-500">
+                    Suma automática desde el cuadrante: <strong>{formatNum(editingExtraModal.syncedHours)} h</strong>. Déjalo vacío para mantener el cálculo automático.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-semibold text-slate-700" htmlFor="extra-modal-note">
+                  Comentario / motivo de la hora extra
+                </label>
+                <textarea
+                  id="extra-modal-note"
+                  rows={3}
+                  maxLength={200}
+                  readOnly={readOnly}
+                  value={editingExtraModal.note}
+                  onChange={e =>
+                    setEditingExtraModal(prev => (prev ? { ...prev, note: e.target.value } : prev))
+                  }
+                  placeholder={readOnly ? 'Sin comentario' : 'Ej. Avería bomba piscina día 14 (+2h), cobertura evento...'}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800"
+                />
+                <div className="text-[10px] text-slate-400 text-right">
+                  {editingExtraModal.note.length}/200
+                </div>
+              </div>
+
+              {editingExtraModal.cuadranteNotes.length > 0 && (
+                <div className="bg-[#fef9e7] border border-[#c59316]/35 rounded-lg p-2.5 space-y-1">
+                  <div className="text-[10.5px] font-bold text-[#7c5800]">
+                    Anotaciones de H.E. en el cuadrante ({editingExtraModal.cuadranteNotes.length}):
+                  </div>
+                  <ul className="space-y-0.5 text-[11px] text-slate-700">
+                    {editingExtraModal.cuadranteNotes.map((txt, idx) => (
+                      <li key={idx}>• {txt}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditingExtraModal(null)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 cursor-pointer"
+                >
+                  {readOnly ? 'Cerrar' : 'Cancelar'}
+                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await commitExtraHoursAndNote(
+                        editingExtraModal.member,
+                        editingExtraModal.monthKey,
+                        editingExtraModal.value,
+                        editingExtraModal.note
+                      );
+                      setEditingExtraModal(null);
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white font-semibold cursor-pointer"
+                  >
+                    Guardar horas y motivo
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {editingNoteModal && (
         <div

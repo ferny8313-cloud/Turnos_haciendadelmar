@@ -851,6 +851,7 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                               const vis = getShiftVisualStyle(sh);
                               const isAbs = sh ? isAbsenceShift(sh) : false;
                               const extraH = Math.max(0, Number(e.extraHours || 0));
+                              const compH = Math.max(0, Number(e.compensatedHours || 0));
                               return (
                                 <div key={e.id} className="flex flex-col items-end gap-0.5">
                                   <div
@@ -869,11 +870,21 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                       </div>
                                     )}
                                   </div>
-                                  {(extraH > 0 || (e.note || '').trim()) && (
-                                    <span className="text-[10px] font-medium text-[#7c5800] max-w-[140px] truncate">
-                                      {extraH > 0 ? `+${formatHoursLabel(extraH)} ext.` : ''}
-                                      {extraH > 0 && (e.note || '').trim() ? ' · ' : ''}
-                                      {(e.note || '').trim()}
+                                  {(extraH > 0 || compH > 0 || (e.note || '').trim()) && (
+                                    <span className="text-[10px] font-medium max-w-[160px] truncate flex items-center gap-1">
+                                      {extraH > 0 && (
+                                        <span className="text-[#7c5800] font-semibold">
+                                          +{formatHoursLabel(extraH)} ext.
+                                        </span>
+                                      )}
+                                      {compH > 0 && (
+                                        <span className="text-rose-700 font-semibold">
+                                          −{formatHoursLabel(compH)} P
+                                        </span>
+                                      )}
+                                      {(e.note || '').trim() && (
+                                        <span className="text-slate-500">{(e.note || '').trim()}</span>
+                                      )}
                                     </span>
                                   )}
                                 </div>
@@ -1122,10 +1133,12 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                   const vis = getShiftVisualStyle(sh);
                                   const isSelE = selectedEntry?.entryId === e.id;
                                   const extraH = Math.max(0, Number(e.extraHours || 0));
+                                  const compH = Math.max(0, Number(e.compensatedHours || 0));
                                   const hasNote = Boolean((e.note || '').trim());
                                   const entryTooltip = [
                                     sh ? sh.name : '',
                                     extraH > 0 ? `+${formatHoursLabel(extraH)} extra` : '',
+                                    compH > 0 ? `−${formatHoursLabel(compH)} P (comp. H.E.)` : '',
                                     hasNote ? `Nota: ${e.note}` : '',
                                   ]
                                     .filter(Boolean)
@@ -1199,24 +1212,32 @@ export const WeeklyGrid: React.FC<WeeklyGridProps> = ({
                                             onOpenCellPicker(member.id, idx);
                                           }}
                                           title={
-                                            extraH > 0 || hasNote
-                                              ? `Editar horas extra / comentario${hasNote ? `: ${e.note}` : ''}`
-                                              : 'Añadir horas extra o comentario a este turno'
+                                            extraH > 0 || compH > 0 || hasNote
+                                              ? `Editar horas extra / permiso parcial / nota${hasNote ? `: ${e.note}` : ''}`
+                                              : 'Añadir horas extra, permiso parcial P o nota'
                                           }
                                           className={`w-full px-1 py-0.5 rounded text-[10px] leading-tight font-mono-tabular truncate cursor-pointer transition-colors ${
-                                            extraH > 0
+                                            extraH > 0 && compH > 0
+                                              ? 'bg-amber-50 border border-rose-300 text-slate-800 font-bold hover:bg-amber-100'
+                                              : compH > 0
+                                              ? 'bg-rose-50 border border-rose-300 text-rose-700 font-bold hover:bg-rose-100'
+                                              : extraH > 0
                                               ? 'bg-[#fef9e7] border border-[#c59316]/60 text-[#7c5800] font-bold hover:bg-[#fcf2ce]'
                                               : hasNote
                                               ? 'bg-slate-100 border border-slate-300 text-slate-700 font-medium hover:bg-slate-200'
                                               : 'text-slate-400 hover:text-[#7c5800] hover:bg-[#fef9e7]'
-                                        }`}
-                                      >
-                                        {extraH > 0
-                                          ? `+${formatHoursLabel(extraH).replace(' h', 'h')} ext.${hasNote ? ' ✎' : ''}`
-                                          : hasNote
-                                          ? `✎ ${String(e.note).slice(0, 12)}`
-                                          : '+ H.E.'}
-                                      </button>
+                                          }`}
+                                        >
+                                          {extraH > 0 && compH > 0
+                                            ? `+${formatHoursLabel(extraH).replace(' h', 'h')} / −${formatHoursLabel(compH).replace(' h', 'h')}P`
+                                            : compH > 0
+                                            ? `−${formatHoursLabel(compH).replace(' h', 'h')} P${hasNote ? ' ✎' : ''}`
+                                            : extraH > 0
+                                            ? `+${formatHoursLabel(extraH).replace(' h', 'h')} ext.${hasNote ? ' ✎' : ''}`
+                                            : hasNote
+                                            ? `✎ ${String(e.note).slice(0, 12)}`
+                                            : '+ H.E. / P'}
+                                        </button>
                                         )}
                                     </div>
                                   );

@@ -29,8 +29,10 @@ import {
   formatWeekLabel,
   FULL_MONTHS,
   getAllowedShiftsForMember,
+  getMemberFteWeight,
   getShiftVisualStyle,
   isAbsenceShift,
+  isPermisoRetribuidoShift,
   isPiscineroMember,
   normalizeTimeInput,
   resolveGroupRules,
@@ -46,6 +48,9 @@ function parseExtraHoursInput(raw: string): number {
 const ShiftExtrasBox: React.FC<{
   extraHoursText: string;
   onChangeExtraHoursText: (v: string) => void;
+  compHoursText: string;
+  onChangeCompHoursText: (v: string) => void;
+  defaultCompDayHours: number;
   noteText: string;
   onChangeNoteText: (v: string) => void;
   currentShift?: ShiftType;
@@ -55,6 +60,9 @@ const ShiftExtrasBox: React.FC<{
 }> = ({
   extraHoursText,
   onChangeExtraHoursText,
+  compHoursText,
+  onChangeCompHoursText,
+  defaultCompDayHours,
   noteText,
   onChangeNoteText,
   currentShift,
@@ -64,55 +72,112 @@ const ShiftExtrasBox: React.FC<{
 }) => {
   const parsed = parseExtraHoursInput(extraHoursText);
   const compHours = Math.round(parsed * 1.75 * 100) / 100;
+  const parsedComp = parseExtraHoursInput(compHoursText);
+  const isCurrentP = isPermisoRetribuidoShift(currentShift);
   const presets = [0.5, 1, 1.5, 2, 3, 4];
+  const compPresets = [1, 2, 3, 4, 6];
 
   return (
-    <div className="rounded-xl border border-[#c59316]/45 bg-[#fef9e7]/70 p-3.5 space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <div className="text-xs font-bold text-[#7c5800]">
-            Horas extra y comentario en este turno
+    <div className="rounded-xl border border-[#c59316]/45 bg-[#fef9e7]/70 p-3.5 space-y-3">
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-bold text-[#7c5800]">
+              Horas extra en este turno
+            </div>
+            <div className="text-[10px] text-slate-600">
+              Suma a Contabilidad (1 h = 1,75 h compensadas)
+            </div>
           </div>
-          <div className="text-[10px] text-slate-600">
-            Se suma automáticamente a Contabilidad (1 h = 1,75 h compensadas)
+          {parsed > 0 && (
+            <span className="px-2 py-0.5 rounded-md bg-[#c59316] text-white font-mono-tabular text-[11px] font-bold shrink-0">
+              +{String(parsed).replace('.', ',')}h → {String(compHours).replace('.', ',')}h
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {presets.map(val => {
+            const active = parsed === val;
+            return (
+              <button
+                key={val}
+                type="button"
+                onClick={() => onChangeExtraHoursText(active ? '' : String(val))}
+                className={`px-2 py-1 rounded-md border text-[11px] font-mono-tabular font-semibold cursor-pointer ${
+                  active
+                    ? 'bg-[#c59316] text-white border-[#c59316]'
+                    : 'bg-white text-[#7c5800] border-[#c59316]/35 hover:bg-[#fcf2ce]'
+                }`}
+              >
+                +{String(val).replace('.', ',')}h
+              </button>
+            );
+          })}
+          <div className="flex items-center gap-1 ml-auto">
+            <input
+              type="text"
+              inputMode="decimal"
+              value={extraHoursText}
+              onChange={e => onChangeExtraHoursText(e.target.value)}
+              placeholder="0"
+              aria-label="Horas extra en este día"
+              className="w-16 rounded-md border border-[#c59316]/50 bg-white px-2 py-1 text-xs text-center font-mono-tabular font-bold text-slate-900"
+            />
+            <span className="text-[11px] font-semibold text-slate-600">h extra</span>
           </div>
         </div>
-        {parsed > 0 && (
-          <span className="px-2 py-0.5 rounded-md bg-[#c59316] text-white font-mono-tabular text-[11px] font-bold shrink-0">
-            +{String(parsed).replace('.', ',')}h → {String(compHours).replace('.', ',')}h
-          </span>
-        )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {presets.map(val => {
-          const active = parsed === val;
-          return (
-            <button
-              key={val}
-              type="button"
-              onClick={() => onChangeExtraHoursText(active ? '' : String(val))}
-              className={`px-2 py-1 rounded-md border text-[11px] font-mono-tabular font-semibold cursor-pointer ${
-                active
-                  ? 'bg-[#c59316] text-white border-[#c59316]'
-                  : 'bg-white text-[#7c5800] border-[#c59316]/35 hover:bg-[#fcf2ce]'
-              }`}
-            >
-              +{String(val).replace('.', ',')}h
-            </button>
-          );
-        })}
-        <div className="flex items-center gap-1 ml-auto">
-          <input
-            type="text"
-            inputMode="decimal"
-            value={extraHoursText}
-            onChange={e => onChangeExtraHoursText(e.target.value)}
-            placeholder="0"
-            aria-label="Horas extra en este día"
-            className="w-16 rounded-md border border-[#c59316]/50 bg-white px-2 py-1 text-xs text-center font-mono-tabular font-bold text-slate-900"
-          />
-          <span className="text-[11px] font-semibold text-slate-600">h extra</span>
+      <div className="pt-2.5 border-t border-[#c59316]/25 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-bold text-rose-800">
+              Permiso parcial por comp. H.E. (P)
+            </div>
+            <div className="text-[10px] text-slate-600">
+              {isCurrentP
+                ? `Vacío = jornada completa (${String(defaultCompDayHours).replace('.', ',')} h). Descuenta de Disfrutados.`
+                : 'Descuenta de Disfrutados en Contabilidad (ej. trabaja 4 h y recupera 4 h)'}
+            </div>
+          </div>
+          {parsedComp > 0 && (
+            <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shrink-0">
+              −{String(parsedComp).replace('.', ',')}h P
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {compPresets.map(val => {
+            const active = parsedComp === val;
+            return (
+              <button
+                key={val}
+                type="button"
+                onClick={() => onChangeCompHoursText(active ? '' : String(val))}
+                className={`px-2 py-1 rounded-md border text-[11px] font-mono-tabular font-semibold cursor-pointer ${
+                  active
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-white text-rose-800 border-rose-300 hover:bg-rose-50'
+                }`}
+              >
+                −{val}h
+              </button>
+            );
+          })}
+          <div className="flex items-center gap-1 ml-auto">
+            <input
+              type="text"
+              inputMode="decimal"
+              value={compHoursText}
+              onChange={e => onChangeCompHoursText(e.target.value)}
+              placeholder={isCurrentP ? String(defaultCompDayHours).replace('.', ',') : '0'}
+              aria-label="Horas de permiso compensado en este día"
+              className="w-16 rounded-md border border-rose-300 bg-white px-2 py-1 text-xs text-center font-mono-tabular font-bold text-slate-900"
+            />
+            <span className="text-[11px] font-semibold text-rose-800">h P</span>
+          </div>
         </div>
       </div>
 
@@ -122,7 +187,7 @@ const ShiftExtrasBox: React.FC<{
           maxLength={300}
           value={noteText}
           onChange={e => onChangeNoteText(e.target.value)}
-          placeholder="Comentario opcional (ej.: +2h avería caldera, cobertura...)"
+          placeholder="Comentario opcional (ej.: 4h turno + 4h P comp. H.E., avería...)"
           className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
         />
       </div>
@@ -134,21 +199,21 @@ const ShiftExtrasBox: React.FC<{
             onClick={onSaveExisting}
             className="flex-1 py-2 px-3 rounded-lg bg-[#006356] hover:bg-[#004d43] text-white text-xs font-semibold cursor-pointer"
           >
-            Guardar {currentShift ? `(${currentShift.code}) ` : ''}horas extra / nota
+            Guardar {currentShift ? `(${currentShift.code}) ` : ''}horas / nota
           </button>
-          {(parsed > 0 || noteText.trim().length > 0) && (
+          {(parsed > 0 || parsedComp > 0 || noteText.trim().length > 0) && (
             <button
               type="button"
               onClick={onClearExtras}
               className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-[11px] font-medium cursor-pointer"
             >
-              Quitar H.E.
+              Limpiar
             </button>
           )}
         </div>
       ) : (
         <div className="text-[11px] text-[#7c5800]">
-          Pulsa abajo el turno del día (ej. M o T) para guardarlo con estas horas extra.
+          Pulsa abajo el turno del día (ej. M, T o P) para guardarlo con estas horas.
         </div>
       )}
     </div>
@@ -163,7 +228,7 @@ export const CellPickerModal: React.FC<{
   onAssign: (
     shiftTypeId: string,
     member: TeamMember,
-    details?: { extraHours?: number; note?: string }
+    details?: { extraHours?: number; compensatedHours?: number; note?: string }
   ) => void;
   onDeleteEntry: (entryId: string) => void;
   onClose: () => void;
@@ -176,6 +241,9 @@ export const CellPickerModal: React.FC<{
 
   const [extraHoursText, setExtraHoursText] = useState<string>(() =>
     firstEntry?.extraHours && firstEntry.extraHours > 0 ? String(firstEntry.extraHours) : ''
+  );
+  const [compHoursText, setCompHoursText] = useState<string>(() =>
+    firstEntry?.compensatedHours && firstEntry.compensatedHours > 0 ? String(firstEntry.compensatedHours) : ''
   );
   const [noteText, setNoteText] = useState<string>(() => firstEntry?.note || '');
 
@@ -195,10 +263,12 @@ export const CellPickerModal: React.FC<{
   const dayMeta = DAYS[picker.dayIndex];
   const dayDate = addDays(weekStart, picker.dayIndex);
   const isPiscinero = isPiscineroMember(member);
+  const defaultCompDayHours = Math.round(8 * getMemberFteWeight(member) * 100) / 100;
 
   const assignWithExtras = (shiftTypeId: string) => {
     onAssign(shiftTypeId, member, {
       extraHours: parseExtraHoursInput(extraHoursText),
+      compensatedHours: parseExtraHoursInput(compHoursText),
       note: noteText.trim(),
     });
     onClose();
@@ -235,6 +305,9 @@ export const CellPickerModal: React.FC<{
           <ShiftExtrasBox
             extraHoursText={extraHoursText}
             onChangeExtraHoursText={setExtraHoursText}
+            compHoursText={compHoursText}
+            onChangeCompHoursText={setCompHoursText}
+            defaultCompDayHours={defaultCompDayHours}
             noteText={noteText}
             onChangeNoteText={setNoteText}
             currentShift={currentShift}
@@ -245,7 +318,7 @@ export const CellPickerModal: React.FC<{
             }}
             onClearExtras={() => {
               if (!firstEntry) return;
-              onAssign(firstEntry.shiftTypeId, member, { extraHours: 0, note: '' });
+              onAssign(firstEntry.shiftTypeId, member, { extraHours: 0, compensatedHours: 0, note: '' });
               onClose();
             }}
           />
@@ -367,7 +440,7 @@ export const MonthPickerModal: React.FC<{
   onAssign: (
     shiftTypeId: string,
     member: TeamMember,
-    details?: { extraHours?: number; note?: string }
+    details?: { extraHours?: number; compensatedHours?: number; note?: string }
   ) => void;
   onDeleteEntry: (entryId: string) => void;
   onOpenAssignMonth?: (memberId: string, initialShiftId?: string) => void;
@@ -382,6 +455,9 @@ export const MonthPickerModal: React.FC<{
 
   const [extraHoursText, setExtraHoursText] = useState<string>(() =>
     firstEntry?.extraHours && firstEntry.extraHours > 0 ? String(firstEntry.extraHours) : ''
+  );
+  const [compHoursText, setCompHoursText] = useState<string>(() =>
+    firstEntry?.compensatedHours && firstEntry.compensatedHours > 0 ? String(firstEntry.compensatedHours) : ''
   );
   const [noteText, setNoteText] = useState<string>(() => firstEntry?.note || '');
 
@@ -399,10 +475,12 @@ export const MonthPickerModal: React.FC<{
   const absShifts = effShifts.filter(s => isAbsenceShift(s));
   const currentShift = firstEntry ? effShifts.find(s => s.id === firstEntry.shiftTypeId) : undefined;
   const isPiscinero = isPiscineroMember(member);
+  const defaultCompDayHours = Math.round(8 * getMemberFteWeight(member) * 100) / 100;
 
   const assignWithExtras = (shiftTypeId: string) => {
     onAssign(shiftTypeId, member, {
       extraHours: parseExtraHoursInput(extraHoursText),
+      compensatedHours: parseExtraHoursInput(compHoursText),
       note: noteText.trim(),
     });
     onClose();
@@ -439,6 +517,9 @@ export const MonthPickerModal: React.FC<{
           <ShiftExtrasBox
             extraHoursText={extraHoursText}
             onChangeExtraHoursText={setExtraHoursText}
+            compHoursText={compHoursText}
+            onChangeCompHoursText={setCompHoursText}
+            defaultCompDayHours={defaultCompDayHours}
             noteText={noteText}
             onChangeNoteText={setNoteText}
             currentShift={currentShift}
@@ -449,7 +530,7 @@ export const MonthPickerModal: React.FC<{
             }}
             onClearExtras={() => {
               if (!firstEntry) return;
-              onAssign(firstEntry.shiftTypeId, member, { extraHours: 0, note: '' });
+              onAssign(firstEntry.shiftTypeId, member, { extraHours: 0, compensatedHours: 0, note: '' });
               onClose();
             }}
           />

@@ -794,6 +794,7 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                         const vis = getShiftVisualStyle(sh);
                         const isAbs = sh ? isAbsenceShift(sh) : false;
                         const extraH = Math.max(0, Number(e.extraHours || 0));
+                        const compH = Math.max(0, Number(e.compensatedHours || 0));
                         return (
                           <div key={e.id} className="flex flex-col items-end gap-0.5">
                             <div
@@ -812,11 +813,21 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                                 </div>
                               )}
                             </div>
-                            {(extraH > 0 || (e.note || '').trim()) && (
-                              <span className="text-[10px] font-medium text-[#7c5800] max-w-[140px] truncate">
-                                {extraH > 0 ? `+${formatHoursLabel(extraH)} ext.` : ''}
-                                {extraH > 0 && (e.note || '').trim() ? ' · ' : ''}
-                                {(e.note || '').trim()}
+                            {(extraH > 0 || compH > 0 || (e.note || '').trim()) && (
+                              <span className="text-[10px] font-medium max-w-[160px] truncate flex items-center gap-1">
+                                {extraH > 0 && (
+                                  <span className="text-[#7c5800] font-semibold">
+                                    +{formatHoursLabel(extraH)} ext.
+                                  </span>
+                                )}
+                                {compH > 0 && (
+                                  <span className="text-rose-700 font-semibold">
+                                    −{formatHoursLabel(compH)} P
+                                  </span>
+                                )}
+                                {(e.note || '').trim() && (
+                                  <span className="text-slate-500">{(e.note || '').trim()}</span>
+                                )}
                               </span>
                             )}
                           </div>
@@ -1125,10 +1136,12 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                             const code = sh ? sh.code : '?';
                             const vis = getShiftVisualStyle(sh);
                             const extraH = Math.max(0, Number(e.extraHours || 0));
+                            const compH = Math.max(0, Number(e.compensatedHours || 0));
                             const hasNote = Boolean((e.note || '').trim());
                             const cellTooltip = [
                               sh ? sh.name : '',
                               extraH > 0 ? `+${formatHoursLabel(extraH)} extra` : '',
+                              compH > 0 ? `−${formatHoursLabel(compH)} P (comp. H.E.)` : '',
                               hasNote ? `Nota: ${e.note}` : '',
                             ]
                               .filter(Boolean)
@@ -1156,21 +1169,30 @@ export const MonthlyGrid: React.FC<MonthlyGridProps> = ({
                                     ×
                                   </button>
                                 </div>
-                                {extraH > 0 ? (
+                                {extraH > 0 && (
                                   <span
                                     title={cellTooltip}
                                     className="mt-0.5 px-0.5 rounded bg-[#fef9e7] border border-[#c59316]/60 text-[#7c5800] text-[8.5px] font-mono-tabular font-bold leading-tight w-full text-center truncate"
                                   >
                                     +{formatHoursLabel(extraH).replace(' h', 'h')}
                                   </span>
-                                ) : hasNote ? (
+                                )}
+                                {compH > 0 && (
+                                  <span
+                                    title={cellTooltip}
+                                    className="mt-0.5 px-0.5 rounded bg-rose-50 border border-rose-300 text-rose-700 text-[8.5px] font-mono-tabular font-bold leading-tight w-full text-center truncate"
+                                  >
+                                    −{formatHoursLabel(compH).replace(' h', 'h')} P
+                                  </span>
+                                )}
+                                {extraH === 0 && compH === 0 && hasNote && (
                                   <span
                                     title={`Nota: ${e.note}`}
                                     className="text-[8.5px] text-[#7c5800] leading-none mt-0.5"
                                   >
                                     ✎
                                   </span>
-                                ) : null}
+                                )}
                               </div>
                             );
                           })}

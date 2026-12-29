@@ -1597,7 +1597,7 @@ function TurnosProApp() {
     member: TeamMember,
     targetWeekStart = weekStart,
     targetWeekLabel = weekLabel,
-    details?: { extraHours?: number; note?: string }
+    details?: { extraHours?: number; compensatedHours?: number; note?: string }
   ) => {
     if (!user || isReadOnly) return;
     const targetWeekId = weekIdFromMonday(targetWeekStart);
@@ -1615,6 +1615,10 @@ function TurnosProApp() {
       details?.extraHours !== undefined
         ? sanitizeExtraHours(details.extraHours)
         : sanitizeExtraHours(existingForCell?.extraHours);
+    const compensatedHoursVal =
+      details?.compensatedHours !== undefined
+        ? sanitizeExtraHours(details.compensatedHours)
+        : sanitizeExtraHours(existingForCell?.compensatedHours);
     const noteVal =
       details?.note !== undefined
         ? clampStr(details.note, 300)
@@ -1630,6 +1634,7 @@ function TurnosProApp() {
       memberName: clampStr(member.name, 80),
       note: noteVal,
       ...(extraHoursVal > 0 ? { extraHours: extraHoursVal } : {}),
+      ...(compensatedHoursVal > 0 ? { compensatedHours: compensatedHoursVal } : {}),
     };
 
     if (user.isLocalDemo) {
@@ -1880,6 +1885,7 @@ function TurnosProApp() {
     }
     const newId = sanitizeId(`${targetMember.id}__d${targetDayIndex}__${targetShiftId}`);
     const extraHoursVal = sanitizeExtraHours(oldEntry.extraHours);
+    const compensatedHoursVal = sanitizeExtraHours(oldEntry.compensatedHours);
     const movedRecord: ScheduleEntry = {
       id: newId,
       ownerId: user.uid,
@@ -1890,6 +1896,7 @@ function TurnosProApp() {
       memberName: clampStr(targetMember.name, 80),
       note: clampStr(oldEntry.note || '', 300),
       ...(extraHoursVal > 0 ? { extraHours: extraHoursVal } : {}),
+      ...(compensatedHoursVal > 0 ? { compensatedHours: compensatedHoursVal } : {}),
     };
 
     if (user.isLocalDemo) {
@@ -4005,6 +4012,7 @@ function TurnosProApp() {
       finalEntries.forEach(entry => {
         const cleanId = sanitizeId(`${entry.memberId}__d${entry.dayIndex}__${entry.shiftTypeId}`);
         const extra = sanitizeExtraHours(entry.extraHours);
+        const comp = sanitizeExtraHours(entry.compensatedHours);
         batch.set(entryDoc(user.uid, teamId, targetWeekId, cleanId), {
           id: cleanId,
           ownerId: user.uid,
@@ -4015,6 +4023,7 @@ function TurnosProApp() {
           memberName: clampStr(entry.memberName, 80),
           note: clampStr(entry.note || '', 300),
           ...(extra > 0 ? { extraHours: extra } : {}),
+          ...(comp > 0 ? { compensatedHours: comp } : {}),
         });
       });
       await batch.commit();
