@@ -53,6 +53,28 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+async function createInteractionWithTimeout(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['interactions']['create']>[0],
+  timeoutMs = 20000
+): Promise<{ output_text?: string }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error('GEMINI_TIMEOUT');
+      reject(err);
+    }, timeoutMs);
+  });
+  try {
+    return (await Promise.race([
+      ai.interactions.create(params),
+      timeoutPromise,
+    ])) as { output_text?: string };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function getFirebaseProjectId(): string {
   try {
     const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
@@ -292,7 +314,7 @@ async function startServer() {
       };
 
       if (mode === 'ask_criteria') {
-        const interaction = await ai.interactions.create({
+        const interaction = await createInteractionWithTimeout(ai, {
           model: 'gemini-4-hydrogen',
           store: false,
           system_instruction:
@@ -333,7 +355,7 @@ async function startServer() {
       }
 
       if (mode === 'chat') {
-        const interaction = await ai.interactions.create({
+        const interaction = await createInteractionWithTimeout(ai, {
           model: 'gemini-4-hydrogen',
           store: false,
           system_instruction:
@@ -364,7 +386,7 @@ async function startServer() {
       }
 
       // mode === 'generate'
-      const interaction = await ai.interactions.create({
+      const interaction = await createInteractionWithTimeout(ai, {
         model: 'gemini-4-hydrogen',
         store: false,
         system_instruction:
@@ -386,7 +408,7 @@ async function startServer() {
           '14. REGLA DE DESCANSOS L–M → NO S–D (OBLIGATORIA): Si un trabajador descansó Lunes y Martes (dayIndex 0 y 1) en la semana anterior (previousWeeks) o en la semana actual, NO puede descansar Sábado y Domingo (dayIndex 5 y 6); en ese caso debe trabajar S–D y descansar preferiblemente Miércoles y Jueves (dayIndex 2 y 3), o Martes y Miércoles si el Jueves no tiene suficiente personal para mantener el mínimo M81 + M82 + T.\n' +
           '15. CAMBIOS MANUALES: Trata los turnos reales de previousWeeks y cualquier entrada en lockedExistingEntries como verdad absoluta (incluyendo cambios manuales o permutas); respeta lockedExistingEntries intactos y continúa la rotación a partir de ellos sin duplicar turnos de guardia/tarde.\n' +
           '16. COBERTURA MÍNIMA INNEGOCIABLE (JUEVES, VIERNES, SÁBADO Y DOMINGO): Salvo excepción justificada por vacaciones/bajas/ausencias, en SSTT SIEMPRE debe haber como mínimo 2 turnos de mañana (exactamente 1 M81 + 1 M82) y 1 turno de tarde (T) tanto los fines de semana (dayIndex 5 y 6) como los jueves y viernes (dayIndex 3 y 4), incluso cuando descanse la mayoría del personal. Nunca reduzcas jueves o viernes por debajo de M81 + M82 + T para dar descansos ni al ajustar horas semanales; si no fuera posible por ausencias, indícalo claramente en warnings.\n' +
-          '17. DESCANSOS SEGUIDOS Y LÍMITE DE TARDES (INNEGOCIABLE): En cada semana de lunes a domingo, TODO trabajador de 5 días sin ausencias largas debe tener EXACTAMENTE 2 DÍAS DE DESCANSO CONSECUTIVOS (parejas válidas: L–M, M–X, X–J, J–V o S–D). Prohibido partir los descansos (como L + D) o repartir descansos sueltos entre semana. Además, el MÁXIMO absoluto de días seguidos de Tarde (T) es 7 (de Sábado a Viernes): quien hace T de lunes a viernes NO puede volver a hacer T el sábado y domingo de esa misma semana, y quien termina una racha de 5 o más tardes seguidas en domingo previo NO puede hacer T de lunes a viernes (prohibido acumular 14 días de tardes seguidos).',
+          '17. DESCANSOS SEGUIDOS Y LÍMITE DE TARDES (INNEGOCIABLE): En cada semana de lunes a domingo, TODO trabajador de 5 días sin ausencias largas debe tener MÁXIMO 5 días trabajados y EXACTAMENTE 2 DÍAS DE DESCANSO CONSECUTIVOS (parejas válidas: L–M, M–X, X–J, J–V o S–D). PROHIBIDO colocar tramos de lunes a domingo sin descanso (0 descansos o 6–7 días seguidos). Quien termina guardia de lunes a viernes (T, M81 o M82) DEBE descansar sábado y domingo; nunca le asignes turno en fin de semana. Prohibido partir los descansos (como L + D) o repartir descansos sueltos entre semana. Además, el MÁXIMO absoluto de días seguidos de Tarde (T) es 7 (de Sábado a Viernes): quien hace T de lunes a viernes NO puede volver a hacer T el sábado y domingo de esa misma semana, y quien termina una racha de 5 o más tardes seguidas en domingo previo NO puede hacer T de lunes a viernes.',
         input:
           'Genera el cuadrante completo para la semana indicada.\n\nContexto:\n' + JSON.stringify(contextPayload),
         response_format: {
@@ -521,6 +543,9 @@ async function startServer() {
       });
     } catch (err: unknown) {
       console.error('Error in /api/generate-schedule:', err);
+      if (err instanceof Error && err.message === 'GEMINI_TIMEOUT') {
+        return res.status(504).json({ error: 'El servicio de IA tardó demasiado en responder.' });
+      }
       return res.status(500).json({ error: 'Error interno generando el cuadrante. Inténtalo de nuevo o usa el modo de reglas locales.' });
     }
   });

@@ -320,12 +320,19 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
     payload.lockedAbsences.forEach(la => {
       if (!la || !la.memberId || !la.shiftTypeId) return;
       const d = Number(la.dayIndex);
-      if (Number.isInteger(d) && d >= 0 && d <= 6 && shiftById.has(la.shiftTypeId)) {
-        lockedAbsences.set(`${la.memberId}::${d}`, la.shiftTypeId);
-        const sh = shiftById.get(la.shiftTypeId);
-        if (isVacationLike(la.shiftTypeId, la.shiftCode || sh?.code, la.shiftName || sh?.name)) {
-          if (!currLockedVacDays.has(la.memberId)) currLockedVacDays.set(la.memberId, new Set());
-          currLockedVacDays.get(la.memberId)!.add(d);
+      if (Number.isInteger(d) && d >= 0 && d <= 6) {
+        const directShift = shiftById.get(la.shiftTypeId);
+        const codeNorm = normPlannerText(la.shiftCode || '');
+        const fallbackShift =
+          directShift ||
+          (codeNorm ? activeShifts.find(s => isAbsenceShift(s) && normPlannerText(s.code) === codeNorm) : undefined);
+        const resolvedId = fallbackShift?.id || la.shiftTypeId;
+        if (fallbackShift) {
+          lockedAbsences.set(`${la.memberId}::${d}`, resolvedId);
+          if (isVacationLike(resolvedId, la.shiftCode || fallbackShift.code, la.shiftName || fallbackShift.name)) {
+            if (!currLockedVacDays.has(la.memberId)) currLockedVacDays.set(la.memberId, new Set());
+            currLockedVacDays.get(la.memberId)!.add(d);
+          }
         }
       }
     });
@@ -1368,6 +1375,28 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
           return countWorked(a.id) - countWorked(b.id);
         });
 
+      // Check if worker can take day `d` WITHOUT exceeding maxWeeklyShifts or losing 2 consecutive rest days
+      const canTakeDayWithConsecRest = (m: TeamMember, d: number): boolean => {
+        const row = grid.get(m.id);
+        if (!row) return false;
+        const maxW = maxWMap.get(m.id) ?? 5;
+        if (countWorked(m.id) < maxW) return true;
+        if (maxW > 5) return true;
+        if (row.filter(c => c === 'abs').length >= 2) return true;
+        const preferWeekday = d >= 5;
+        return VALID_REST_PAIRS.some(([a, b]) => {
+          if (a === d || b === d) return false;
+          if (preferWeekday && (a === 5 || b === 6)) return false;
+          if (a === 5 && b === 6 && prevMonTueRest.has(m.id) && !mustRestWeekendBeforeVac(m.id)) return false;
+          if (lockedExistingMap.has(`${m.id}::${a}`) || lockedExistingMap.has(`${m.id}::${b}`)) return false;
+          if (row[a] === 'abs' || row[b] === 'abs') return false;
+          if (isGuardKind(row[a]) || isGuardKind(row[b])) return false;
+          const dropA = isMorningKind(row[a]) ? 1 : 0;
+          const dropB = isMorningKind(row[b]) ? 1 : 0;
+          return countMorning(a) - dropA >= 2 && countMorning(b) - dropB >= 2;
+        });
+      };
+
       const pickRestFallback = (
         d: number,
         extraFilter: (m: TeamMember) => boolean,
@@ -1381,30 +1410,40 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
             !lockedExistingMap.has(`${m.id}::${d}`) &&
             extraFilter(m)
         );
-        // Tier 1: fully available, guard-allowed, not finishing block on S-D, not pre-vac rest on S-D
+        // Tier 1: fully available, guard-allowed, keeps 2 consecutive rest days, not finishing block on S-D, not pre-vac rest on S-D
         const t1 = baseRest.filter(
           m =>
             isAvailable(m, d) &&
             (!requireGuard || canDoGuard(m, requireGuard)) &&
             !(d >= 5 && mustRestWeekendBeforeVac(m.id)) &&
-            !(d >= 5 && isFinishingBlockMember(m.id))
+            !(d >= 5 && isFinishingBlockMember(m.id)) &&
+            canTakeDayWithConsecRest(m, d)
         );
         if (t1.length > 0) return sortRestCandsForDay(t1, d, histMap)[0];
-        // Tier 2: available, not pre-vac rest / finishing block on S-D (ignore stale allowedShiftIds missing M81/M82)
+        // Tier 2: available, keeps 2 consecutive rest days, not pre-vac rest / finishing block on S-D
         const t2 = baseRest.filter(
           m =>
             isAvailable(m, d) &&
             !(d >= 5 && mustRestWeekendBeforeVac(m.id)) &&
-            !(d >= 5 && isFinishingBlockMember(m.id))
+            !(d >= 5 && isFinishingBlockMember(m.id)) &&
+            canTakeDayWithConsecRest(m, d)
         );
         if (t2.length > 0) return sortRestCandsForDay(t2, d, histMap)[0];
-        // Tier 3 (last resort on Thu/Fri/Sat/Sun to preserve minimum 2M [M81+M82] + 1T):
-        // any non-absent pool tech (avoiding pre-vac rest if possible)
+        // Tier 3: any non-absent pool tech who STILL keeps 2 consecutive rest days (NEVER force 7 days Mon–Sun with 0 rest!)
         const t3 = baseRest.filter(
-          m => !isUnavailable(m, d) && !(d >= 5 && mustRestWeekendBeforeVac(m.id))
+          m =>
+            !isUnavailable(m, d) &&
+            !(d >= 5 && mustRestWeekendBeforeVac(m.id)) &&
+            !(d >= 5 && isFinishingBlockMember(m.id)) &&
+            canTakeDayWithConsecRest(m, d)
         );
         if (t3.length > 0) return sortRestCandsForDay(t3, d, histMap)[0];
-        const t4 = baseRest.filter(m => !(d >= 5 && mustRestWeekendBeforeVac(m.id)));
+        // Tier 4: only pick someone below maxW or with a valid consecutive rest pair (never create 0-rest Mon–Sun!)
+        const t4 = baseRest.filter(
+          m =>
+            !(d >= 5 && mustRestWeekendBeforeVac(m.id)) &&
+            canTakeDayWithConsecRest(m, d)
+        );
         if (t4.length > 0) return sortRestCandsForDay(t4, d, histMap)[0];
         return null;
       };
@@ -1695,11 +1734,40 @@ export function runLocalSmartPlanner(payload: ScheduleApiPayload) {
           forbidden.add(5);
           forbidden.add(6);
         }
-        // Keep any existing T/M81/M82 shifts protected
+        // Pass 1: Keep any existing T/M81/M82 shifts protected and keep >= 2 mornings
         for (let d = 0; d < 7; d++) {
           if (isGuardKind(row[d])) forbidden.add(d);
         }
-        relocateToConsecutiveRestPair(m, forbidden, workedSatSun);
+        if (relocateToConsecutiveRestPair(m, forbidden, workedSatSun)) return;
+
+        // Pass 2: NEVER leave a 5-day worker with 0 rest days (Mon–Sun) or > maxW worked days!
+        const mutablePairs = VALID_REST_PAIRS.filter(
+          ([a, b]) =>
+            !lockedExistingMap.has(`${m.id}::${a}`) &&
+            !lockedExistingMap.has(`${m.id}::${b}`) &&
+            !isLockedAbs(m.id, a) &&
+            !isLockedAbs(m.id, b) &&
+            row[a] !== 'abs' &&
+            row[b] !== 'abs'
+        );
+        const nonGuardPairs = mutablePairs.filter(([a, b]) => !isGuardKind(row[a]) && !isGuardKind(row[b]));
+        const fallbackCandidates = nonGuardPairs.length > 0 ? nonGuardPairs : mutablePairs;
+        if (fallbackCandidates.length > 0 && (worked > maxW || restCount < 2 || !hasConsecutiveRestPair(row))) {
+          fallbackCandidates.sort((p1, p2) => {
+            // Prefer pairs with highest morning counts & keeping weekend free for Mon–Fri guard finishers
+            const s1 = p1.includes(5) && isFinishingBlockMember(m.id) ? 10 : Math.min(countMorning(p1[0]), countMorning(p1[1]));
+            const s2 = p2.includes(5) && isFinishingBlockMember(m.id) ? 10 : Math.min(countMorning(p2[0]), countMorning(p2[1]));
+            return s2 - s1;
+          });
+          const [r1, r2] = fallbackCandidates[0];
+          for (let d = 0; d < 7; d++) {
+            if (row[d] === 'rest' && d !== r1 && d !== r2 && !lockedExistingMap.has(`${m.id}::${d}`) && !isLockedAbs(m.id, d)) {
+              row[d] = 'M';
+            }
+          }
+          row[r1] = 'rest';
+          row[r2] = 'rest';
+        }
       }
     });
 
@@ -2639,10 +2707,40 @@ export function enforceSsttMinimumCoverage<
     return (prevTStreakByMember.get(mId) || 0) >= 5;
   };
 
+  const workedGuardMonFri = (mId: string) => [0, 1, 2, 3, 4].some(d => isGuardShiftKind(grid.get(mId)?.[d] || 'rest'));
+
+  const canTakeDaysWithConsecRest = (m: TeamMember, daysToTake: number[]): boolean => {
+    const row = grid.get(m.id);
+    if (!row) return false;
+    const maxW = Math.max(1, Math.min(7, Number(m.maxWeeklyShifts || 5)));
+    if (maxW > 5) return true;
+    const absCnt = row.filter(k => k === 'abs').length;
+    if (absCnt >= 2) return true;
+    const newDaysAdded = daysToTake.filter(d => row[d] === 'rest' || row[d] === 'abs').length;
+    if (countWorked(m.id) + newDaysAdded <= maxW) return true;
+    const takeSet = new Set(daysToTake);
+    const preferWeekday = daysToTake.some(d => d >= 5);
+    return VALID_PAIRS.some(([a, b]) => {
+      if (takeSet.has(a) || takeSet.has(b)) return false;
+      if (preferWeekday && (a === 5 || b === 6)) return false;
+      if (a === 5 && b === 6 && prevMonTueRestSet.has(m.id) && !preVacWkndRest.has(m.id)) return false;
+      if (!isCellMutable(m.id, a) || !isCellMutable(m.id, b)) return false;
+      if (isGuardShiftKind(row[a]) || isGuardShiftKind(row[b])) return false;
+      const dropA = isMorningKind(row[a]) ? 1 : 0;
+      const dropB = isMorningKind(row[b]) ? 1 : 0;
+      return countMorning(a) - dropA >= 2 && countMorning(b) - dropB >= 2;
+    });
+  };
+
   const pickRestCandidate = (d: number, forKind: 'T' | 'M81' | 'M82' | 'M'): TeamMember | null => {
     const listToSearch = forKind === 'T' ? poolToUse : ssttMembers;
     const cands = listToSearch.filter(
-      m => grid.get(m.id)?.[d] === 'rest' && isCellMutable(m.id, d)
+      m =>
+        grid.get(m.id)?.[d] === 'rest' &&
+        isCellMutable(m.id, d) &&
+        !(d >= 5 && preVacWkndRest.has(m.id)) &&
+        // HARD RULE: NEVER pull a worker onto a 6th/7th day without a valid 2-consecutive-day rest pair!
+        canTakeDaysWithConsecRest(m, [d])
     );
     if (cands.length === 0) return null;
     cands.sort((a, b) => {
@@ -2651,15 +2749,18 @@ export function enforceSsttMinimumCoverage<
         const stB = isTBlockedForMember(b.id, d) ? 1 : 0;
         if (stA !== stB) return stA - stB;
       }
+      // Strongly avoid pulling Mon–Fri guard finishers (T/M81/M82) onto Sat–Sun!
+      if (d >= 5) {
+        const gA = workedGuardMonFri(a.id) ? 1 : 0;
+        const gB = workedGuardMonFri(b.id) ? 1 : 0;
+        if (gA !== gB) return gA - gB;
+      }
       const leadA = isLeadOrNoTarde(a) ? 1 : 0;
       const leadB = isLeadOrNoTarde(b) ? 1 : 0;
       if (leadA !== leadB) return leadA - leadB;
       const unA = isUnavail(a, d) ? 1 : 0;
       const unB = isUnavail(b, d) ? 1 : 0;
       if (unA !== unB) return unA - unB;
-      const pvA = d >= 5 && preVacWkndRest.has(a.id) ? 1 : 0;
-      const pvB = d >= 5 && preVacWkndRest.has(b.id) ? 1 : 0;
-      if (pvA !== pvB) return pvA - pvB;
       const wkPrevA = d >= 5 && prevWeekendWorkedSet.has(a.id) ? 1 : 0;
       const wkPrevB = d >= 5 && prevWeekendWorkedSet.has(b.id) ? 1 : 0;
       if (wkPrevA !== wkPrevB) return wkPrevA - wkPrevB;
@@ -2686,9 +2787,9 @@ export function enforceSsttMinimumCoverage<
       return (eqA?.weekendDays || 0) - (eqB?.weekendDays || 0);
     });
     const safeList = cands.filter(
-      m => !(d >= 5 && preVacWkndRest.has(m.id)) && (forKind !== 'T' || !isTBlockedForMember(m.id, d))
+      m => !(d >= 5 && workedGuardMonFri(m.id)) && (forKind !== 'T' || !isTBlockedForMember(m.id, d))
     );
-    return safeList[0] || cands.find(m => !(d >= 5 && preVacWkndRest.has(m.id))) || null;
+    return safeList[0] || cands.find(m => forKind !== 'T' || !isTBlockedForMember(m.id, d)) || null;
   };
 
   // Helper: assign the SAME person to both Saturday (5) & Sunday (6) when both days need a guard shift
@@ -2704,6 +2805,8 @@ export function enforceSsttMinimumCoverage<
         isCellMutable(m.id, 5) &&
         isCellMutable(m.id, 6) &&
         !preVacWkndRest.has(m.id) &&
+        !workedGuardMonFri(m.id) &&
+        canTakeDaysWithConsecRest(m, [5, 6]) &&
         (kind !== 'T' || !isTBlockedForMember(m.id, 5))
     );
     if (bothRest.length === 0) return;
@@ -2802,7 +2905,7 @@ export function enforceSsttMinimumCoverage<
     }
   });
 
-  // 4) Final Mon–Sun normalization: ensure EVERY non-absent 5-day worker has 2 CONSECUTIVE rest days (no split rests, no extra weekday rests!)
+  // 4) Final Mon–Sun normalization: ensure EVERY non-absent 5-day worker has 2 CONSECUTIVE rest days (NEVER 7 days Mon–Sun with 0 rest!)
   ssttMembers.forEach(m => {
     const row = grid.get(m.id);
     if (!row) return;
@@ -2819,10 +2922,47 @@ export function enforceSsttMinimumCoverage<
         forbidden.add(5);
         forbidden.add(6);
       }
+      // Pass 1: Keep guard shifts intact and keep >= 2 mornings
       for (let d = 0; d < 7; d++) {
         if (isGuardShiftKind(row[d])) forbidden.add(d);
       }
-      relocateRestPair(m, forbidden, workedWknd);
+      if (relocateRestPair(m, forbidden, workedWknd)) return;
+
+      // Pass 2: Hard guarantee — never allow a 6- or 7-day Mon–Sun stretch without 2 consecutive rest days!
+      const mutablePairs = VALID_PAIRS.filter(
+        ([a, b]) => isCellMutable(m.id, a) && isCellMutable(m.id, b) && row[a] !== 'abs' && row[b] !== 'abs'
+      );
+      const nonGuardPairs = mutablePairs.filter(([a, b]) => !isGuardShiftKind(row[a]) && !isGuardShiftKind(row[b]));
+      const fallbackPairs = nonGuardPairs.length > 0 ? nonGuardPairs : mutablePairs;
+      if (fallbackPairs.length > 0 && (worked > maxW || restCnt < 2 || !hasConsecPair(row))) {
+        fallbackPairs.sort((p1, p2) => {
+          const fin1 = p1[0] === 5 && workedGuardMonFri(m.id) ? 10 : Math.min(countMorning(p1[0]), countMorning(p1[1]));
+          const fin2 = p2[0] === 5 && workedGuardMonFri(m.id) ? 10 : Math.min(countMorning(p2[0]), countMorning(p2[1]));
+          return fin2 - fin1;
+        });
+        const [r1, r2] = fallbackPairs[0];
+        // Transfer any displaced guard shift on [r1, r2] to an available colleague with < maxW worked days
+        [r1, r2].forEach(d => {
+          const oldKind = row[d];
+          if (isGuardShiftKind(oldKind)) {
+            const receiver = ssttMembers.find(
+              other =>
+                other.id !== m.id &&
+                isCellMutable(other.id, d) &&
+                (grid.get(other.id)?.[d] === 'M' || (grid.get(other.id)?.[d] === 'rest' && countWorked(other.id) < Math.max(1, Math.min(7, Number(other.maxWeeklyShifts || 5))))) &&
+                (oldKind !== 'T' || (!isLeadOrNoTarde(other) && !isTBlockedForMember(other.id, d)))
+            );
+            if (receiver) setCell(receiver, d, oldKind);
+          }
+        });
+        for (let d = 0; d < 7; d++) {
+          if (row[d] === 'rest' && d !== r1 && d !== r2 && isCellMutable(m.id, d)) {
+            setCell(m, d, 'M');
+          }
+        }
+        setCell(m, r1, 'rest');
+        setCell(m, r2, 'rest');
+      }
     }
   });
 
@@ -2878,6 +3018,9 @@ export async function callScheduleApi(payload: ScheduleApiPayload, useLocalRules
   }
 
   let res: Response;
+  const controller = new AbortController();
+  const timeoutMs = payload.mode === 'generate' ? 22000 : 20000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     res = await fetch('/api/generate-schedule', {
       method: 'POST',
@@ -2886,37 +3029,55 @@ export async function callScheduleApi(payload: ScheduleApiPayload, useLocalRules
         Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
-  } catch {
+  } catch (fetchErr) {
+    clearTimeout(timer);
     if (payload.mode === 'generate') {
       const localRes = runLocalSmartPlanner(payload);
+      const isTimeout = fetchErr instanceof Error && fetchErr.name === 'AbortError';
       return {
         ...localRes,
-        summary: `${localRes.summary} (Generado con motor de reglas locales sin conexión al servidor IA).`.slice(0, 580),
+        summary: `${localRes.summary} (${
+          isTimeout
+            ? 'Generado con reglas locales porque la IA tardó demasiado'
+            : 'Generado con motor de reglas locales sin conexión al servidor IA'
+        }).`.slice(0, 580),
       };
     }
-    throw new Error('No hay servidor IA disponible en este alojamiento estático; puedes generar turnos con reglas locales.');
+    throw new Error(
+      fetchErr instanceof Error && fetchErr.name === 'AbortError'
+        ? 'El asistente IA tardó demasiado en responder. Inténtalo de nuevo o genera con reglas locales.'
+        : 'No hay servidor IA disponible en este alojamiento estático; puedes generar turnos con reglas locales.'
+    );
   }
+  clearTimeout(timer);
 
-  if (res.status === 404 || res.status === 405) {
+  if (res.status === 404 || res.status === 405 || res.status >= 500) {
     if (payload.mode === 'generate') {
       const localRes = runLocalSmartPlanner(payload);
       return {
         ...localRes,
-        summary: `${localRes.summary} (Modo estático/GitHub Pages: reglas locales aplicadas).`.slice(0, 580),
+        summary: `${localRes.summary} (${
+          res.status >= 500
+            ? 'Generado con reglas locales (IA ocupada o lenta)'
+            : 'Modo estático/GitHub Pages: reglas locales aplicadas'
+        }).`.slice(0, 580),
       };
     }
-    if (payload.mode === 'ask_criteria') {
+    if (res.status === 404 || res.status === 405) {
+      if (payload.mode === 'ask_criteria') {
+        return {
+          summary: 'Modo estático activo (sin servidor IA). Puedes escribir tus criterios manualmente o generar directamente con las reglas locales.',
+          questions: [],
+        };
+      }
       return {
-        summary: 'Modo estático activo (sin servidor IA). Puedes escribir tus criterios manualmente o generar directamente con las reglas locales.',
-        questions: [],
+        reply: 'En alojamiento estático (GitHub Pages) no hay backend de IA conectado; escribe o edita tus reglas y pulsa Generar para usar el planificador local.',
+        refinedCriteria: payload.instructions || '',
+        readyToGenerate: true,
       };
     }
-    return {
-      reply: 'En alojamiento estático (GitHub Pages) no hay backend de IA conectado; escribe o edita tus reglas y pulsa Generar para usar el planificador local.',
-      refinedCriteria: payload.instructions || '',
-      readyToGenerate: true,
-    };
   }
 
   const rawText = await res.text();
@@ -2928,6 +3089,13 @@ export async function callScheduleApi(payload: ScheduleApiPayload, useLocalRules
   }
 
   if (!res.ok) {
+    if (payload.mode === 'generate' && res.status >= 500) {
+      const localRes = runLocalSmartPlanner(payload);
+      return {
+        ...localRes,
+        summary: `${localRes.summary} (Generado con reglas locales por incidencia temporal de IA).`.slice(0, 580),
+      };
+    }
     const errMsg = data && typeof data.error === 'string' ? data.error : 'No se pudo completar la petición de IA.';
     throw new Error(errMsg);
   }
