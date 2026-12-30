@@ -141,6 +141,7 @@ import {
 import { buildJanuary2027Entries, JANUARY_2027_WEEKS } from './utils/january2027Preset';
 import {
   callScheduleApi,
+  enforceSsttMinimumCoverage,
   LockedAbsenceInput,
   LockedExistingEntry,
   MemberEquityStats,
@@ -4048,9 +4049,9 @@ function TurnosProApp() {
         const lockedByCell = new Map<string, LockedAbsenceInput>();
         weekLockedAbsences.forEach(la => lockedByCell.set(`${la.memberId}::${la.dayIndex}`, la));
 
-        const assignments = rawAssignments.filter(a => !lockedByCell.has(`${a.memberId}::${a.dayIndex}`));
+        const mergedWithAbs = rawAssignments.filter(a => !lockedByCell.has(`${a.memberId}::${a.dayIndex}`));
         weekLockedAbsences.forEach(la => {
-          assignments.push({
+          mergedWithAbs.push({
             dayIndex: la.dayIndex,
             shiftTypeId: la.shiftTypeId,
             memberId: la.memberId,
@@ -4059,11 +4060,28 @@ function TurnosProApp() {
           });
         });
 
-        if (Array.isArray(data.warnings)) {
-          data.warnings.forEach(w => {
-            allWarnings.push(totalWeeks > 1 ? `[${targetLabel}] ${w}` : w);
-          });
-        }
+        const enforcedWeek = enforceSsttMinimumCoverage({
+          assignments: mergedWithAbs,
+          teamMembers: sortTeamMembers(ws.teamMembers),
+          shiftTypes: ws.shiftTypes,
+          rotationOptions: ai.rotationOptions,
+          lockedAbsences: weekLockedAbsences,
+          nextWeekLockedAbsences,
+          previousWeeks: rollingPrevWeeks.slice(-3),
+          equityHistory: rollingEquity,
+          targetGroup,
+        });
+        const assignments = enforcedWeek.assignments;
+
+        const weekWarnList: string[] = (Array.isArray(data.warnings) ? data.warnings : []).filter(
+          w => !/^(Finde SSTT|Mín\. SSTT|SSTT (Lunes|Martes|Miércoles|Jueves|Viernes|Sábado|Domingo))/i.test(String(w || '').trim())
+        );
+        enforcedWeek.warnings.forEach(w => {
+          weekWarnList.push(w);
+        });
+        weekWarnList.forEach(w => {
+          allWarnings.push(totalWeeks > 1 ? `[${targetLabel}] ${w}` : w);
+        });
 
         let finalWeekAssignmentsForHistory: Array<{
           dayIndex: number;
@@ -4843,10 +4861,28 @@ function TurnosProApp() {
         });
       });
 
-      const newInMonth = Array.from(mergedByCell.values());
+      const enforcedMonthWeek = enforceSsttMinimumCoverage({
+        assignments: Array.from(mergedByCell.values()),
+        teamMembers: sortedMembers,
+        shiftTypes: ws.shiftTypes,
+        rotationOptions: effectiveRotationOptions,
+        lockedAbsences: weekLockedList,
+        lockedExistingEntries: weekLockedExisting,
+        nextWeekLockedAbsences: nextWeekLockedList,
+        previousWeeks: rollingPrevWeeks.slice(-3),
+        equityHistory: rollingEquity,
+        targetGroup,
+      });
+
+      const newInMonth = enforcedMonthWeek.assignments;
       const finalWeekEntries = [...preservedOutOfMonth, ...newInMonth];
 
-      const apiWarns = Array.isArray(data.warnings) ? data.warnings : [];
+      const apiWarns = (Array.isArray(data.warnings) ? data.warnings : []).filter(
+        w => !/^(Finde SSTT|Mín\. SSTT|SSTT (Lunes|Martes|Miércoles|Jueves|Viernes|Sábado|Domingo))/i.test(String(w || '').trim())
+      );
+      enforcedMonthWeek.warnings.forEach(w => {
+        apiWarns.push(w);
+      });
       if (apiWarns.length > 0) {
         apiWarns.forEach(w => {
           allWarnings.push(`[${row.shortRange}] ${w}`);

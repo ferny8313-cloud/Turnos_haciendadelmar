@@ -383,8 +383,10 @@ async function startServer() {
           '11. VACACIONES (OBLIGATORIO): (a) Si un trabajador comienza vacaciones (V) el lunes en nextWeekLockedAbsences (dayIndex=0), su fin de semana anterior en esta semana (Sábado=5 y Domingo=6) DEBE ser obligatoriamente de descanso (L/D). (b) Si a un trabajador le toca Tarde (T) y tiene vacaciones planificadas en esta semana (L–V o S–D) o en la semana siguiente (nextWeekLockedAbsences L–V), NO le asignes esas tardes: modifica/reasigna el bloque de Tarde a otro trabajador disponible y avísalo en warnings.\n' +
           '12. PISCINA POR TEMPORADAS (rotationOptions.piscinaRules): En temporada baja (Noviembre a Febrero, o piscinaSeason="low" / rotationMode="piscina_low_10_4"), TODOS los turnos de piscina son SOLO DE MAÑANA (PM, nunca tardes): un solo piscinero titular hace un ciclo continuo de 10 días seguidos de Mañana (PM) + 4 días seguidos de Descanso (D) (piscinaLowWorkDays/piscinaLowRestDays), y el fijo discontinuo/cobertura se incorpora SOLO esos 4 días para cubrirlo también en Mañana (PM), quedando sin turno el resto de días. Los piscineros en IT/SFD/V se respetan intactos. En temporada alta (Marzo a Octubre, o piscinaSeason="high"), usa la rotación independiente de varios piscineros.\n' +
           '13. EQUIDAD HISTÓRICA A LARGO PLAZO (equityHistory): Si se proporciona equityHistory, PRIORIZA para Tarde (T), Guardia Habitaciones (M81), Guardia ZZCC (M82) y fines de semana a quienes lleven MÁS TIEMPO sin hacer ese turno (lastTardeWeekStart / lastM81WeekStart / lastM82WeekStart / lastWeekendWeekStart más antiguo o vacío) y tengan MENOS días acumulados (tardeDays, m81Days, m82Days, weekendDays). Ningún técnico disponible debe quedar todas las semanas solo de Mañana con todos los fines de semana libres ni pasar meses sin rotar a Tarde.\n' +
-          '14. REGLA DE DESCANSOS L–M → NO S–D (OBLIGATORIA): Si un trabajador descansó Lunes y Martes (dayIndex 0 y 1) en la semana anterior (previousWeeks) o en la semana actual, NO puede descansar Sábado y Domingo (dayIndex 5 y 6); en ese caso debe trabajar S–D y descansar preferiblemente Miércoles y Jueves (dayIndex 2 y 3).\n' +
-          '15. CAMBIOS MANUALES: Trata los turnos reales de previousWeeks y cualquier entrada en lockedExistingEntries como verdad absoluta (incluyendo cambios manuales o permutas); respeta lockedExistingEntries intactos y continúa la rotación a partir de ellos sin duplicar turnos de guardia/tarde.',
+          '14. REGLA DE DESCANSOS L–M → NO S–D (OBLIGATORIA): Si un trabajador descansó Lunes y Martes (dayIndex 0 y 1) en la semana anterior (previousWeeks) o en la semana actual, NO puede descansar Sábado y Domingo (dayIndex 5 y 6); en ese caso debe trabajar S–D y descansar preferiblemente Miércoles y Jueves (dayIndex 2 y 3), o Martes y Miércoles si el Jueves no tiene suficiente personal para mantener el mínimo M81 + M82 + T.\n' +
+          '15. CAMBIOS MANUALES: Trata los turnos reales de previousWeeks y cualquier entrada en lockedExistingEntries como verdad absoluta (incluyendo cambios manuales o permutas); respeta lockedExistingEntries intactos y continúa la rotación a partir de ellos sin duplicar turnos de guardia/tarde.\n' +
+          '16. COBERTURA MÍNIMA INNEGOCIABLE (JUEVES, VIERNES, SÁBADO Y DOMINGO): Salvo excepción justificada por vacaciones/bajas/ausencias, en SSTT SIEMPRE debe haber como mínimo 2 turnos de mañana (exactamente 1 M81 + 1 M82) y 1 turno de tarde (T) tanto los fines de semana (dayIndex 5 y 6) como los jueves y viernes (dayIndex 3 y 4), incluso cuando descanse la mayoría del personal. Nunca reduzcas jueves o viernes por debajo de M81 + M82 + T para dar descansos ni al ajustar horas semanales; si no fuera posible por ausencias, indícalo claramente en warnings.\n' +
+          '17. DESCANSOS SEGUIDOS Y LÍMITE DE TARDES (INNEGOCIABLE): En cada semana de lunes a domingo, TODO trabajador de 5 días sin ausencias largas debe tener EXACTAMENTE 2 DÍAS DE DESCANSO CONSECUTIVOS (parejas válidas: L–M, M–X, X–J, J–V o S–D). Prohibido partir los descansos (como L + D) o repartir descansos sueltos entre semana. Además, el MÁXIMO absoluto de días seguidos de Tarde (T) es 7 (de Sábado a Viernes): quien hace T de lunes a viernes NO puede volver a hacer T el sábado y domingo de esa misma semana, y quien termina una racha de 5 o más tardes seguidas en domingo previo NO puede hacer T de lunes a viernes (prohibido acumular 14 días de tardes seguidos).',
         input:
           'Genera el cuadrante completo para la semana indicada.\n\nContexto:\n' + JSON.stringify(contextPayload),
         response_format: {
@@ -479,6 +481,34 @@ async function startServer() {
           const minS = Number(sh.minStaff || 0);
           if (count < minS) {
             const msg = `${DAYS_LABEL[d]}: ${sh.name} (${count}/${minS} mín.)`;
+            if (!warnings.includes(msg)) warnings.push(msg);
+          }
+        }
+        if (targetGroup !== 'piscina') {
+          const ssttDay = validAssignments.filter(a => {
+            if (a.dayIndex !== d) return false;
+            const mem = memberMap.get(a.memberId);
+            return mem && !isPoolMember(mem);
+          });
+          const ssttM81 = workShifts.find(s => s.id === 'turno_m81' || String(s.code || '').trim().toUpperCase() === 'M81');
+          const ssttM82 = workShifts.find(s => s.id === 'turno_m82' || String(s.code || '').trim().toUpperCase() === 'M82');
+          const ssttT = workShifts.find(s => s.id === 'turno_tarde' || (!isPoolShift(s) && String(s.code || '').trim().toUpperCase() === 'T'));
+          const mCnt = ssttDay.filter(a => {
+            const sh = shiftMap.get(a.shiftTypeId);
+            if (!sh || isAbsence(sh) || isPoolShift(sh)) return false;
+            const c = String(sh.code || '').trim().toUpperCase();
+            return c.startsWith('M') || sh.id === 'turno_m81' || sh.id === 'turno_m82' || sh.id === 'turno_manana';
+          }).length;
+          const m81Cnt = ssttM81 ? ssttDay.filter(a => a.shiftTypeId === ssttM81.id).length : 1;
+          const m82Cnt = ssttM82 ? ssttDay.filter(a => a.shiftTypeId === ssttM82.id).length : 1;
+          const tCnt = ssttT ? ssttDay.filter(a => a.shiftTypeId === ssttT.id).length : 1;
+          if (mCnt < 2 || m81Cnt < 1 || m82Cnt < 1 || tCnt < 1) {
+            const parts: string[] = [];
+            if (mCnt < 2) parts.push(`Mañana ${mCnt}/2 mín.`);
+            if (ssttM81 && m81Cnt < 1) parts.push('M81 0/1');
+            if (ssttM82 && m82Cnt < 1) parts.push('M82 0/1');
+            if (ssttT && tCnt < 1) parts.push(`Tarde ${tCnt}/1 mín.`);
+            const msg = `${d >= 5 ? 'Finde SSTT ' : d >= 3 ? 'Mín. SSTT ' : 'SSTT '}${DAYS_LABEL[d]}: ${parts.join(', ')}`;
             if (!warnings.includes(msg)) warnings.push(msg);
           }
         }
